@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 
-/// Design tokens aligned with `GUI/*.png` Figma mobile mockups.
+/// Shared design tokens for the UniScout application.
 class UniScoutColors {
   static const Color primary = Color(0xFF4E60FF);
   static const Color primarySoft = Color(0xFFEEF1FF);
@@ -15,7 +15,7 @@ class UniScoutColors {
   static const Color danger = Color(0xFFDC2626);
 }
 
-/// Runs an async CRUD action uniformly with snackbar feedback.
+/// Runs an async API action uniformly with snackbar feedback.
 Future<bool> runCrudAction(
   BuildContext context,
   Future<Map<String, dynamic>> Function() action, {
@@ -44,26 +44,53 @@ Future<bool> runCrudAction(
   }
 }
 
+enum StatusDomain { event, registration, organization, account }
+
 /// Maps UniScout lifecycle status codes (`A`, `P`, `D`, `R`, `X`, `S`, etc.) to a pill.
 class StatusBadge extends StatelessWidget {
-  const StatusBadge({super.key, required this.code, this.prefix = ''});
+  const StatusBadge({
+    super.key,
+    required this.code,
+    this.prefix = '',
+    this.domain = StatusDomain.event,
+  });
 
   final String code;
   final String prefix;
+  final StatusDomain domain;
 
   @override
   Widget build(BuildContext context) {
-    final (label, color) = switch (code) {
-      'A' => ('Approved / Active', UniScoutColors.success),
-      'P' => ('Pending', UniScoutColors.warning),
-      'D' => ('Draft', UniScoutColors.muted),
-      'R' => ('Registered / Rejected', UniScoutColors.primary),
-      'C' => ('Cancelled', UniScoutColors.danger),
-      'X' => ('Cancelled', UniScoutColors.danger),
-      'S' => ('Suspended', UniScoutColors.danger),
-      'I' => ('Inactive', UniScoutColors.muted),
-      'W' => ('Waitlist', UniScoutColors.warning),
-      _ => (code, UniScoutColors.muted),
+    final (label, color) = switch (domain) {
+      StatusDomain.registration => switch (code) {
+          'R' => ('Registered', UniScoutColors.primary),
+          'A' => ('Attended', UniScoutColors.success),
+          'W' => ('Waitlist', UniScoutColors.warning),
+          'C' => ('Cancelled', UniScoutColors.danger),
+          _ => (code, UniScoutColors.muted),
+        },
+      StatusDomain.organization => switch (code) {
+          'A' => ('Verified', UniScoutColors.success),
+          'P' => ('Pending', UniScoutColors.warning),
+          'S' => ('Suspended', UniScoutColors.danger),
+          'R' => ('Rejected', UniScoutColors.danger),
+          _ => (code, UniScoutColors.muted),
+        },
+      StatusDomain.account => switch (code) {
+          'A' => ('Active', UniScoutColors.success),
+          'S' => ('Suspended', UniScoutColors.danger),
+          'I' => ('Inactive', UniScoutColors.muted),
+          _ => (code, UniScoutColors.muted),
+        },
+      StatusDomain.event => switch (code) {
+          'A' => ('Approved', UniScoutColors.success),
+          'P' => ('Pending', UniScoutColors.warning),
+          'D' => ('Draft', UniScoutColors.muted),
+          'R' => ('Rejected', UniScoutColors.danger),
+          'C' => ('Completed', UniScoutColors.primary),
+          'X' => ('Cancelled', UniScoutColors.danger),
+          _ => (code, UniScoutColors.muted),
+        },
     };
     final text = prefix.isEmpty ? label : '$prefix: $label';
     return Container(
@@ -121,64 +148,7 @@ class LabeledDropdown<T> extends StatelessWidget {
   }
 }
 
-/// Live SQL & SDD Process inspector strip shown during CRUD presentations.
-class SqlTraceBanner extends StatelessWidget {
-  const SqlTraceBanner({super.key, required this.controller});
-
-  final UniScoutController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: const BoxDecoration(
-        color: Color(0xFF0F172A),
-        border: Border(bottom: BorderSide(color: Color(0xFF1E293B))),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            controller.isConnectedToMySql
-                ? Icons.storage_rounded
-                : Icons.developer_mode_rounded,
-            size: 14,
-            color: controller.isConnectedToMySql
-                ? const Color(0xFF4ADE80)
-                : const Color(0xFFFBBF24),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              controller.isConnectedToMySql
-                  ? 'MySQL Live (${controller.dbName})'
-                  : 'Demo Mode',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-              minimumSize: const Size(0, 24),
-            ),
-            onPressed: () => showDbSettingsDialog(context, controller),
-            child: const Text(
-              'MySQL Setup',
-              style: TextStyle(color: Color(0xFF93C5FD), fontSize: 11),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Dialog for connecting Flutter directly to the user's MySQL Workbench server.
+/// Dialog for configuring the live UniScout PHP API and MySQL database connection.
 Future<void> showDbSettingsDialog(
   BuildContext context,
   UniScoutController controller,
@@ -193,23 +163,23 @@ Future<void> showDbSettingsDialog(
   await showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('MySQL Workbench Connection'),
+      title: const Text('Server & Database Settings'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '1. Run ./start_backend.sh in terminal.\n'
-              '2. Enter your MySQL Workbench password below and tap Test & Connect.',
+              'Configure the UniScout PHP API endpoint and MySQL credentials. '
+              'Run ./start_backend.sh before connecting.',
               style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: urlCtrl,
               decoration: const InputDecoration(
-                labelText: 'Local PHP API URL',
-                hintText: 'http://10.0.2.2:8080/api.php (Emulator)',
+                labelText: 'Backend API URL',
+                hintText: 'http://127.0.0.1:8080/api.php',
               ),
             ),
             const SizedBox(height: 8),
@@ -253,7 +223,7 @@ Future<void> showDbSettingsDialog(
             const SizedBox(height: 8),
             TextField(
               controller: nameCtrl,
-              decoration: const InputDecoration(labelText: 'Schema Name'),
+              decoration: const InputDecoration(labelText: 'Database Name'),
             ),
           ],
         ),
@@ -288,7 +258,7 @@ Future<void> showDbSettingsDialog(
               );
             }
           },
-          child: const Text('Init / Reset SQL'),
+          child: const Text('Init Database'),
         ),
         FilledButton(
           onPressed: () async {
@@ -301,12 +271,14 @@ Future<void> showDbSettingsDialog(
               database: nameCtrl.text,
             );
             final messenger = ScaffoldMessenger.of(ctx);
-            final ok = await controller.refreshFromServer();
+            final ok = controller.currentUser != null
+                ? await controller.refreshFromServer()
+                : await controller.checkServerHealth();
             if (ok && ctx.mounted) {
               Navigator.of(ctx).pop();
               messenger.showSnackBar(
-                const SnackBar(
-                  content: Text('Connected live to MySQL Workbench (uniscout_db)!'),
+                SnackBar(
+                  content: Text('Connected to ${controller.dbName}!'),
                   backgroundColor: UniScoutColors.success,
                 ),
               );
@@ -319,10 +291,9 @@ Future<void> showDbSettingsDialog(
               );
             }
           },
-          child: const Text('Test & Connect'),
+          child: const Text('Connect'),
         ),
       ],
     ),
   );
 }
-

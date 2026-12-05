@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/api_service.dart';
 import '../widgets/shared_widgets.dart';
 
@@ -174,24 +175,25 @@ class _ExploreEventsTabState extends State<ExploreEventsTab> {
                                     ),
                                   ),
                                   const Spacer(),
-                                  IconButton(
-                                    tooltip: 'Bookmark',
-                                    icon: Icon(
-                                      isBookmarked
-                                          ? Icons.bookmark
-                                          : Icons.bookmark_border,
-                                      color: isBookmarked
-                                          ? UniScoutColors.primary
-                                          : UniScoutColors.muted,
-                                    ),
-                                    onPressed: () => runCrudAction(
-                                      context,
-                                      () => c.toggleBookmark(
-                                        participantId: pid,
-                                        eventId: eid,
+                                  if (pid.isNotEmpty)
+                                    IconButton(
+                                      tooltip: 'Bookmark',
+                                      icon: Icon(
+                                        isBookmarked
+                                            ? Icons.bookmark
+                                            : Icons.bookmark_border,
+                                        color: isBookmarked
+                                            ? UniScoutColors.primary
+                                            : UniScoutColors.muted,
+                                      ),
+                                      onPressed: () => runCrudAction(
+                                        context,
+                                        () => c.toggleBookmark(
+                                          participantId: pid,
+                                          eventId: eid,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                 ],
                               ),
                               Text(
@@ -268,51 +270,60 @@ class EventDetailsScreen extends StatefulWidget {
 }
 
 class _EventDetailsScreenState extends State<EventDetailsScreen> {
-  bool _followingOrganizer = false;
-
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final pid = c.currentParticipantId;
     final eid = widget.event['event_id'] as String;
-    final evt = c.events.firstWhere(
-      (e) => e['event_id'] == eid,
-      orElse: () => widget.event,
-    );
-    final isBookmarked = c.bookmarks.any(
-      (b) => b['participant_id'] == pid && b['event_id'] == eid,
-    );
-    final existingReg = c.registrations
-        .where(
-          (r) =>
-              r['participant_id'] == pid &&
-              r['event_id'] == eid &&
-              (r['reg_status'] == 'R' || r['reg_status'] == 'A'),
-        )
-        .firstOrNull;
 
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
+        final pid = c.currentParticipantId;
+        final evt = c.events.firstWhere(
+          (e) => e['event_id'] == eid,
+          orElse: () => widget.event,
+        );
+        final isBookmarked = pid.isNotEmpty &&
+            c.bookmarks.any(
+              (b) => b['participant_id'] == pid && b['event_id'] == eid,
+            );
+        final existingReg = pid.isEmpty
+            ? null
+            : c.registrations
+                .where(
+                  (r) =>
+                      r['participant_id'] == pid &&
+                      r['event_id'] == eid &&
+                      (r['reg_status'] == 'R' || r['reg_status'] == 'A'),
+                )
+                .firstOrNull;
+        final registeredCount =
+            int.tryParse(evt['registered_count']?.toString() ?? '0') ?? 0;
+        final capacity = int.tryParse(evt['capacity']?.toString() ?? '0') ?? 0;
+        final isFull = capacity > 0 && registeredCount >= capacity;
+
         return Scaffold(
           appBar: AppBar(
             title: const Text('Event Details'),
             actions: [
-              IconButton(
-                tooltip: 'Bookmark',
-                icon: Icon(
-                  isBookmarked ? Icons.bookmark : Icons.bookmark_border,
-                  color: isBookmarked ? UniScoutColors.primary : null,
-                ),
-                onPressed: () => runCrudAction(
-                  context,
-                  () => c.toggleBookmark(
-                    participantId: pid,
-                    eventId: eid,
+              if (pid.isNotEmpty)
+                IconButton(
+                  tooltip: 'Bookmark',
+                  icon: Icon(
+                    isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                    color: isBookmarked ? UniScoutColors.primary : null,
                   ),
-                  fallbackMessage: 'Event bookmarked successfully',
+                  onPressed: () => runCrudAction(
+                    context,
+                    () => c.toggleBookmark(
+                      participantId: pid,
+                      eventId: eid,
+                    ),
+                    fallbackMessage: isBookmarked
+                        ? 'Bookmark removed'
+                        : 'Event bookmarked',
+                  ),
                 ),
-              ),
             ],
           ),
           body: ListView(
@@ -342,7 +353,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        '+${evt['registered_count'] ?? 35} Students Going',
+                        '$registeredCount / $capacity Students Going',
                         style: const TextStyle(
                           color: UniScoutColors.primary,
                           fontWeight: FontWeight.w700,
@@ -351,11 +362,15 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                       ),
                     ),
                     FilledButton(
-                      onPressed: () {
+                      onPressed: () async {
+                        final inviteText =
+                            'Join "${evt['title']}" (${evt['event_id']}) on ${evt['start_datetime']} at ${evt['location']} via UniScout!';
+                        await Clipboard.setData(ClipboardData(text: inviteText));
+                        if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content:
-                                Text('Invitation link copied to clipboard!'),
+                                Text('Event invitation copied to clipboard!'),
                           ),
                         );
                       },
@@ -363,7 +378,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                         backgroundColor: UniScoutColors.primary,
                         minimumSize: const Size(0, 32),
                       ),
-                      child: const Text('Invite'),
+                      child: const Text('Share'),
                     ),
                   ],
                 ),
@@ -394,7 +409,9 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                   evt['start_datetime'] as String,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
-                subtitle: Text('Deadline: ${evt['reg_deadline'] ?? 'TBA'}'),
+                subtitle: Text(
+                  'Ends: ${evt['end_datetime'] ?? 'TBA'} · Reg deadline: ${evt['reg_deadline'] ?? 'TBA'}',
+                ),
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -413,8 +430,8 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                   evt['location'] as String,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
-                subtitle: const Text(
-                  'Faculty of Informatics & Computing (FIK)',
+                subtitle: Text(
+                  '${evt['event_mode']} · ${evt['eligibility_criteria'] ?? 'Open to all UniSZA students'}',
                 ),
               ),
               ListTile(
@@ -431,17 +448,11 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                   ),
                 ),
                 title: Text(
-                  (evt['org_name'] as String?) ?? 'Informatics Club UniSZA',
+                  (evt['org_name'] as String?) ?? 'Campus Organization',
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
-                subtitle: const Text('Verified Organizer'),
-                trailing: OutlinedButton(
-                  onPressed: () {
-                    setState(
-                      () => _followingOrganizer = !_followingOrganizer,
-                    );
-                  },
-                  child: Text(_followingOrganizer ? 'Following' : 'Follow'),
+                subtitle: Text(
+                  'Coordinator: ${(evt['organizer_name'] as String?) ?? 'Verified Organizer'}',
                 ),
               ),
               const SizedBox(height: 16),
@@ -459,7 +470,24 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              if (existingReg != null)
+              if (pid.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: UniScoutColors.primarySoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'Event registration is available for Student Participant accounts.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: UniScoutColors.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else if (existingReg != null)
                 FilledButton.icon(
                   onPressed: () {
                     Navigator.of(context).push(
@@ -483,42 +511,44 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                 )
               else
                 FilledButton.icon(
-                  onPressed: () async {
-                    final ok = await runCrudAction(
-                      context,
-                      () => c.registerForEvent(
-                        participantId: pid,
-                        eventId: eid,
-                      ),
-                    );
-                    if (ok && context.mounted) {
-                      final reg = c.registrations
-                          .where(
-                            (r) =>
-                                r['participant_id'] == pid &&
-                                r['event_id'] == eid,
-                          )
-                          .firstOrNull;
-                      if (reg != null) {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => DigitalAdmissionPassScreen(
-                              controller: c,
-                              registration: reg,
+                  onPressed: isFull
+                      ? null
+                      : () async {
+                          final ok = await runCrudAction(
+                            context,
+                            () => c.registerForEvent(
+                              participantId: pid,
+                              eventId: eid,
                             ),
-                          ),
-                        );
-                      }
-                    }
-                  },
+                          );
+                          if (ok && context.mounted) {
+                            final reg = c.registrations
+                                .where(
+                                  (r) =>
+                                      r['participant_id'] == pid &&
+                                      r['event_id'] == eid,
+                                )
+                                .firstOrNull;
+                            if (reg != null) {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => DigitalAdmissionPassScreen(
+                                    controller: c,
+                                    registration: reg,
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
                   style: FilledButton.styleFrom(
                     backgroundColor: UniScoutColors.primary,
                     padding: const EdgeInsets.symmetric(vertical: 16),
                   ),
-                  icon: const Icon(Icons.arrow_forward),
-                  label: const Text(
-                    'REGISTER NOW (FREE)',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+                  icon: Icon(isFull ? Icons.block : Icons.arrow_forward),
+                  label: Text(
+                    isFull ? 'EVENT FULL' : 'REGISTER NOW',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
             ],
@@ -791,6 +821,7 @@ class TicketsAndBookmarksTab extends StatelessWidget {
                                       const Spacer(),
                                       StatusBadge(
                                         code: r['reg_status'] as String,
+                                        domain: StatusDomain.registration,
                                       ),
                                     ],
                                   ),
@@ -1086,8 +1117,14 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = controller.activeParticipant;
-    final studentName = (p?['full_name'] as String?) ?? 'Adam Hariz';
-    final matricNo = (p?['participant_code'] as String?) ?? '083370';
+    final studentName = (p?['full_name'] as String?) ??
+        (registration['participant_name'] as String?) ??
+        'Student';
+    final matricNo = (p?['participant_code'] as String?) ??
+        (registration['participant_code'] as String?) ??
+        '-';
+    final regId = (registration['registration_id'] as String?) ?? '-';
+    final regStatus = (registration['reg_status'] as String?) ?? 'R';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Digital Admission Pass')),
@@ -1131,7 +1168,8 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
                         ),
                       ),
                       StatusBadge(
-                        code: (registration['reg_status'] as String?) ?? 'R',
+                        code: regStatus,
+                        domain: StatusDomain.registration,
                       ),
                     ],
                   ),
@@ -1167,11 +1205,13 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
                         color: UniScoutColors.primary,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        (registration['location'] as String?) ?? 'UniSZA',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: UniScoutColors.muted,
+                      Expanded(
+                        child: Text(
+                          (registration['location'] as String?) ?? 'UniSZA',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: UniScoutColors.muted,
+                          ),
                         ),
                       ),
                     ],
@@ -1230,8 +1270,7 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    (registration['registration_id'] as String?) ??
-                        'REG-2026-0042',
+                    regId,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 10),
@@ -1244,9 +1283,11 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
                       color: UniScoutColors.success.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Text(
-                      '✓ Confirmed & Active',
-                      style: TextStyle(
+                    child: Text(
+                      regStatus == 'A'
+                          ? '✓ Attendance Verified'
+                          : '✓ Confirmed & Active',
+                      style: const TextStyle(
                         color: UniScoutColors.success,
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -1263,15 +1304,27 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
                             border: Border.all(color: UniScoutColors.border),
                             borderRadius: BorderRadius.circular(16),
                           ),
-                          child: const Icon(
-                            Icons.qr_code_2,
-                            size: 140,
-                            color: UniScoutColors.ink,
+                          child: Column(
+                            children: [
+                              const Icon(
+                                Icons.qr_code_2,
+                                size: 132,
+                                color: UniScoutColors.ink,
+                              ),
+                              Text(
+                                regId,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'Scan at the entrance for immediate merit &\nattendance check-in',
+                          'Present this pass code at the entrance for\nmerit & attendance check-in',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 11,
@@ -1286,11 +1339,19 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
-          FilledButton(
-            onPressed: () {
+          FilledButton.icon(
+            onPressed: () async {
+              final passSummary = '''UniScout Digital Admission Pass
+Event: ${registration['event_title'] ?? 'Campus Event'}
+Date: ${registration['start_datetime'] ?? ''}
+Location: ${registration['location'] ?? ''}
+Student: $studentName ($matricNo)
+Reference: $regId''';
+              await Clipboard.setData(ClipboardData(text: passSummary));
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text('Ticket saved to device!'),
+                  content: Text('Admission pass details copied to clipboard!'),
                   backgroundColor: UniScoutColors.success,
                 ),
               );
@@ -1299,8 +1360,9 @@ class DigitalAdmissionPassScreen extends StatelessWidget {
               backgroundColor: UniScoutColors.primary,
               padding: const EdgeInsets.symmetric(vertical: 16),
             ),
-            child: const Text(
-              'SAVE TICKET',
+            icon: const Icon(Icons.copy_outlined, size: 18),
+            label: const Text(
+              'COPY PASS DETAILS',
               style: TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
@@ -1511,16 +1573,21 @@ class ParticipantProfileTab extends StatelessWidget {
     final p = controller.activeParticipant;
     if (p == null) {
       return const Center(
-        child: Text('Switch to a Participant account to view Profile.'),
+        child: Text('No participant profile found for this account.'),
       );
     }
     final pid = p['participant_id'] as String;
+    final fullName = (p['full_name'] as String?)?.trim() ?? 'Student';
+    final initial = fullName.isNotEmpty ? fullName.substring(0, 1).toUpperCase() : 'S';
     final mySkills =
         controller.skills.where((s) => s['participant_id'] == pid).toList();
     final myInterests =
         controller.interests.where((i) => i['participant_id'] == pid).toList();
     final upcomingCount = controller.registrations
         .where((r) => r['participant_id'] == pid && r['reg_status'] == 'R')
+        .length;
+    final attendedCount = controller.registrations
+        .where((r) => r['participant_id'] == pid && r['reg_status'] == 'A')
         .length;
 
     return ListView(
@@ -1539,7 +1606,7 @@ class ParticipantProfileTab extends StatelessWidget {
                   radius: 36,
                   backgroundColor: UniScoutColors.primarySoft,
                   child: Text(
-                    (p['full_name'] as String).substring(0, 1),
+                    initial,
                     style: const TextStyle(
                       fontSize: 28,
                       fontWeight: FontWeight.w800,
@@ -1549,7 +1616,7 @@ class ParticipantProfileTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  p['full_name'] as String,
+                  fullName,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 22,
@@ -1565,7 +1632,7 @@ class ParticipantProfileTab extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${p['program']} • Year ${p['academic_year']}',
+                  '${p['program'] ?? 'Student'} • Year ${p['academic_year'] ?? 1}',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 12,
@@ -1576,9 +1643,9 @@ class ParticipantProfileTab extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    const _ProfileMetric('14', 'Events Attended'),
+                    _ProfileMetric('$attendedCount', 'Events Attended'),
                     _ProfileMetric('$upcomingCount', 'Upcoming Passes'),
-                    _ProfileMetric('${mySkills.length}', 'Merit Badges'),
+                    _ProfileMetric('${mySkills.length}', 'Verified Skills'),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -1714,17 +1781,18 @@ class _EditProfileAndSkillsScreenState
   void initState() {
     super.initState();
     final p = widget.participant;
-    _nameCtrl = TextEditingController(text: p['full_name'] as String);
+    _nameCtrl = TextEditingController(text: (p['full_name'] as String?) ?? '');
     _facultyCtrl = TextEditingController(
-      text: (p['faculty'] as String?) ?? 'Faculty of Informatics & Computing',
+      text: (p['faculty'] as String?) ?? '',
     );
     _programCtrl = TextEditingController(
-      text: (p['program'] as String?) ?? 'Mobile Computing',
+      text: (p['program'] as String?) ?? '',
     );
     _phoneCtrl = TextEditingController(
-      text: (p['phone_no'] as String?) ?? '+60 12-345 6789',
+      text: (p['phone_no'] as String?) ?? '',
     );
-    _year = (p['academic_year'] as int?) ?? 3;
+    _year =
+        (int.tryParse(p['academic_year']?.toString() ?? '') ?? 1).clamp(1, 4);
   }
 
   @override

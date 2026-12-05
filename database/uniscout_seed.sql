@@ -27,18 +27,17 @@ SET FOREIGN_KEY_CHECKS = 1;
 
 -- -----------------------------------------------------------------------------
 -- 1. SEED: ACCOUNT
--- Passwords below are pre-hashed using standard bcrypt ($2y$10$... sample hash)
--- Sample plaintext password for all test accounts: "Password@123"
+-- Passwords below are real bcrypt hashes for "Password@123"
 -- Format: ACC-[1000 series]
 -- -----------------------------------------------------------------------------
 INSERT INTO ACCOUNT (account_id, email, password_hash, role, account_status, created_at) VALUES
-('ACC-1001', 'admin@uniscout.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789adminhashdemo', 'admin', 'A', '2026-10-01 08:00:00'),
-('ACC-1002', 'css.organizer@uniscout.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789organizerhash1', 'organizer', 'A', '2026-10-02 09:30:00'),
-('ACC-1003', 'debat.organizer@uniscout.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789organizerhash2', 'organizer', 'A', '2026-10-02 10:15:00'),
-('ACC-1004', '083370@putra.unisza.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789studenthash01', 'participant', 'A', '2026-10-05 11:00:00'),
-('ACC-1005', '081999@putra.unisza.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789studenthash02', 'participant', 'A', '2026-10-05 11:30:00'),
-('ACC-1006', '082284@putra.unisza.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789studenthash03', 'participant', 'A', '2026-10-05 12:00:00'),
-('ACC-1007', '081377@putra.unisza.edu.my', '$2y$10$abcdefghijklmnopqrstuvwxy0123456789studenthash04', 'participant', 'A', '2026-10-05 12:30:00');
+('ACC-1001', 'admin@uniscout.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'admin', 'A', '2026-10-01 08:00:00'),
+('ACC-1002', 'css.organizer@uniscout.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'organizer', 'A', '2026-10-02 09:30:00'),
+('ACC-1003', 'debat.organizer@uniscout.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'organizer', 'A', '2026-10-02 10:15:00'),
+('ACC-1004', '083370@putra.unisza.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'participant', 'A', '2026-10-05 11:00:00'),
+('ACC-1005', '081999@putra.unisza.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'participant', 'A', '2026-10-05 11:30:00'),
+('ACC-1006', '082284@putra.unisza.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'participant', 'A', '2026-10-05 12:00:00'),
+('ACC-1007', '081377@putra.unisza.edu.my', '$2y$12$7V49wd35TJXrO1Q8L.lS9uKVgU30LLYMmjRYVaMc2tWYhwRrHU1x.', 'participant', 'A', '2026-10-05 12:30:00');
 
 -- -----------------------------------------------------------------------------
 -- 2. SEED: PARTICIPANT

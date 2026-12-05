@@ -53,7 +53,8 @@ function connectPdo(bool $withDatabase = true): PDO {
     return new PDO($dsn, $cfg['user'], $cfg['pass'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => true,
+        PDO::ATTR_EMULATE_PREPARES => false,
+        PDO::ATTR_STRINGIFY_FETCHES => false,
     ]);
 }
 
@@ -173,6 +174,26 @@ function bootstrapPayload(PDO $pdo): array {
     $skills = $pdo->query("SELECT * FROM SKILL ORDER BY skill_id ASC")->fetchAll();
     $notifications = $pdo->query("SELECT * FROM NOTIFICATION ORDER BY sent_datetime DESC, notification_id DESC")->fetchAll();
 
+    foreach ($accounts as &$acc) {
+        if ($acc['academic_year'] !== null) {
+            $acc['academic_year'] = (int)$acc['academic_year'];
+        }
+    }
+    unset($acc);
+
+    foreach ($participants as &$prt) {
+        if ($prt['academic_year'] !== null) {
+            $prt['academic_year'] = (int)$prt['academic_year'];
+        }
+    }
+    unset($prt);
+
+    foreach ($events as &$evt) {
+        $evt['capacity'] = (int)$evt['capacity'];
+        $evt['registered_count'] = (int)$evt['registered_count'];
+    }
+    unset($evt);
+
     return [
         'ok' => true,
         'connected' => true,
@@ -222,24 +243,36 @@ try {
     $pdo = connectPdo(true);
 
     switch ($action) {
+        case 'health': {
+            $count = (int)$pdo->query("SELECT COUNT(*) FROM ACCOUNT")->fetchColumn();
+            respond([
+                'ok' => true,
+                'connected' => true,
+                'database' => dbConfig()['name'],
+                'account_count' => $count,
+                'message' => 'Connected to MySQL database (' . dbConfig()['name'] . ')',
+            ]);
+        }
+
         case 'bootstrap': {
             $payload = bootstrapPayload($pdo);
-            $payload['message'] = 'Connected to MySQL Workbench (uniscout_db)';
-            $payload['sql'] = 'SELECT * FROM ACCOUNT, PARTICIPANT, ORGANIZATION, ORGANIZER, CATEGORY, EVENT, REGISTRATION, BOOKMARK, INTEREST, SKILL, NOTIFICATION;';
-            $payload['sdd_ref'] = 'Chapter 4: Data Dictionary (All 11 Tables)';
+            $payload['message'] = 'Synced with database (' . dbConfig()['name'] . ')';
             respond($payload);
         }
 
         // -----------------------------------------------------------------
-        // PROCESS 1.0: Registration & Login (ACCOUNT + PARTICIPANT)
+        // PROCESS 1.0: Registration, Login & Password Reset (ACCOUNT + PARTICIPANT)
         // -----------------------------------------------------------------
         case 'login': {
-            requireFields($in, ['email']);
+            requireFields($in, ['email', 'password']);
             $email = trim((string)$in['email']);
+            $password = (string)$in['password'];
             $stmt = $pdo->prepare("
-                SELECT a.account_id, a.email, a.role, a.account_status,
+                SELECT a.account_id, a.email, a.password_hash, a.role, a.account_status, a.created_at,
                        p.participant_id, p.participant_code, p.full_name AS participant_name,
-                       o.organizer_id, o.full_name AS organizer_name
+                       p.faculty, p.program, p.academic_year, p.phone_no AS participant_phone,
+                       o.organizer_id, o.organization_id, o.full_name AS organizer_name,
+                       o.position, o.phone_no AS organizer_phone
                 FROM ACCOUNT a
                 LEFT JOIN PARTICIPANT p ON p.account_id = a.account_id
                 LEFT JOIN ORGANIZER o ON o.account_id = a.account_id
@@ -249,17 +282,67 @@ try {
             $stmt->execute([$email]);
             $user = $stmt->fetch();
             if (!$user) {
-                respond(['ok' => false, 'message' => "Account not found for {$email}"], 404);
+                respond(['ok' => false, 'message' => 'Invalid email or password.'], 401);
+            }
+
+            $storedHash = (string)$user['password_hash'];
+            $validPassword = password_verify($password, $storedHash);
+            // Gracefully upgrade legacy seed placeholder hashes if user signs in with seeded default password
+            if (
+                !$validPassword &&
+                str_starts_with($storedHash, '$2y$10$abcdefghijklmnopqrstuvwxy0123456789') &&
+                $password === 'Password@123'
+            ) {
+                $validPassword = true;
+                $upgraded = password_hash($password, PASSWORD_BCRYPT);
+                $upd = $pdo->prepare("UPDATE ACCOUNT SET password_hash = ? WHERE account_id = ?");
+                $upd->execute([$upgraded, $user['account_id']]);
+            }
+
+            if (!$validPassword) {
+                respond(['ok' => false, 'message' => 'Invalid email or password.'], 401);
             }
             if ($user['account_status'] === 'S') {
-                respond(['ok' => false, 'message' => 'This account is currently suspended (account_status = S).'], 403);
+                respond(['ok' => false, 'message' => 'This account is currently suspended. Contact UniSZA HEPA administration.'], 403);
             }
+            if ($user['account_status'] === 'I') {
+                respond(['ok' => false, 'message' => 'This account is currently inactive.'], 403);
+            }
+
+            unset($user['password_hash']);
+            if ($user['academic_year'] !== null) {
+                $user['academic_year'] = (int)$user['academic_year'];
+            }
+
             respond([
                 'ok' => true,
                 'user' => $user,
-                'message' => "Signed in as {$user['email']} ({$user['role']})",
-                'sql' => "SELECT * FROM ACCOUNT WHERE email = '{$email}';",
-                'sdd_ref' => 'Process 1.0 (SDD p.11) · Table 4.2.1 ACCOUNT',
+                'message' => "Signed in as {$user['email']}",
+            ]);
+        }
+
+        case 'reset_password': {
+            requireFields($in, ['email', 'new_password']);
+            $email = trim((string)$in['email']);
+            $newPassword = (string)$in['new_password'];
+            if (strlen($newPassword) < 6) {
+                respond(['ok' => false, 'message' => 'New password must be at least 6 characters.'], 400);
+            }
+            $stmt = $pdo->prepare("SELECT account_id, account_status FROM ACCOUNT WHERE LOWER(email) = LOWER(?) LIMIT 1");
+            $stmt->execute([$email]);
+            $acc = $stmt->fetch();
+            if (!$acc) {
+                respond(['ok' => false, 'message' => 'No account found with that email address.'], 404);
+            }
+            if ($acc['account_status'] === 'S') {
+                respond(['ok' => false, 'message' => 'Suspended accounts cannot reset passwords. Contact administration.'], 403);
+            }
+            $hash = password_hash($newPassword, PASSWORD_BCRYPT);
+            $upd = $pdo->prepare("UPDATE ACCOUNT SET password_hash = ? WHERE account_id = ?");
+            $upd->execute([$hash, $acc['account_id']]);
+            respond([
+                'ok' => true,
+                'message' => 'Password updated successfully. You can now sign in with your new password.',
             ]);
         }
 
@@ -267,41 +350,67 @@ try {
             requireFields($in, ['email', 'password', 'full_name', 'participant_code']);
             $email = trim((string)$in['email']);
             $password = (string)$in['password'];
-            $role = in_array($in['role'] ?? 'participant', ['participant', 'organizer', 'admin'], true)
-                ? (string)$in['role']
-                : 'participant';
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                respond(['ok' => false, 'message' => 'Please enter a valid email address.'], 400);
+            }
+            if (strlen($password) < 6) {
+                respond(['ok' => false, 'message' => 'Password must be at least 6 characters.'], 400);
+            }
+            $role = 'participant';
             $fullName = trim((string)$in['full_name']);
             $code = trim((string)$in['participant_code']);
             $faculty = trim((string)($in['faculty'] ?? 'Faculty of Informatics and Computing'));
             $program = trim((string)($in['program'] ?? 'Bachelor of Computer Science (Software Development)'));
-            $year = max(1, min(6, (int)($in['academic_year'] ?? 3)));
-            $phone = trim((string)($in['phone_no'] ?? '012-0000000'));
+            $year = max(1, min(6, (int)($in['academic_year'] ?? 1)));
+            $phone = trim((string)($in['phone_no'] ?? ''));
+
+            $dupEmail = $pdo->prepare("SELECT 1 FROM ACCOUNT WHERE LOWER(email) = LOWER(?) LIMIT 1");
+            $dupEmail->execute([$email]);
+            if ($dupEmail->fetch()) {
+                respond(['ok' => false, 'message' => 'An account with this email already exists.'], 409);
+            }
+            $dupCode = $pdo->prepare("SELECT 1 FROM PARTICIPANT WHERE LOWER(participant_code) = LOWER(?) LIMIT 1");
+            $dupCode->execute([$code]);
+            if ($dupCode->fetch()) {
+                respond(['ok' => false, 'message' => 'This matric number is already registered.'], 409);
+            }
 
             $accId = nextPrefixedId($pdo, 'ACCOUNT', 'account_id', 'ACC-', 4, 1001);
+            $prtId = nextPrefixedId($pdo, 'PARTICIPANT', 'participant_id', 'PRT-', 4, 1001);
             $hash = password_hash($password, PASSWORD_BCRYPT);
 
             $pdo->beginTransaction();
             $stmtAcc = $pdo->prepare("INSERT INTO ACCOUNT (account_id, email, password_hash, role, account_status) VALUES (?, ?, ?, ?, 'A')");
             $stmtAcc->execute([$accId, $email, $hash, $role]);
 
-            $prtId = null;
-            if ($role === 'participant') {
-                $prtId = nextPrefixedId($pdo, 'PARTICIPANT', 'participant_id', 'PRT-', 4, 1001);
-                $stmtPrt = $pdo->prepare("
-                    INSERT INTO PARTICIPANT (participant_id, account_id, participant_code, full_name, faculty, program, academic_year, phone_no)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ");
-                $stmtPrt->execute([$prtId, $accId, $code, $fullName, $faculty, $program, $year, $phone]);
-            }
+            $stmtPrt = $pdo->prepare("
+                INSERT INTO PARTICIPANT (participant_id, account_id, participant_code, full_name, faculty, program, academic_year, phone_no)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmtPrt->execute([$prtId, $accId, $code, $fullName, $faculty, $program, $year, $phone]);
             $pdo->commit();
 
             respond([
                 'ok' => true,
                 'account_id' => $accId,
                 'participant_id' => $prtId,
-                'message' => "Registered {$email} ({$accId})",
-                'sql' => "INSERT INTO ACCOUNT VALUES ('{$accId}','{$email}',...,'{$role}','A'); INSERT INTO PARTICIPANT VALUES ('{$prtId}','{$accId}','{$code}','{$fullName}',...);",
-                'sdd_ref' => 'Process 1.0 (SDD p.11) · Tables ACCOUNT & PARTICIPANT',
+                'user' => [
+                    'account_id' => $accId,
+                    'email' => $email,
+                    'role' => $role,
+                    'account_status' => 'A',
+                    'participant_id' => $prtId,
+                    'participant_code' => $code,
+                    'participant_name' => $fullName,
+                    'faculty' => $faculty,
+                    'program' => $program,
+                    'academic_year' => $year,
+                    'participant_phone' => $phone,
+                    'organizer_id' => null,
+                    'organization_id' => null,
+                    'organizer_name' => null,
+                ],
+                'message' => "Account registered successfully ({$accId})",
             ]);
         }
 
@@ -469,14 +578,50 @@ try {
 
         case 'cancel_event': {
             requireFields($in, ['event_id']);
+            $eid = (string)$in['event_id'];
             $reason = trim((string)($in['review_remarks'] ?? 'Cancelled by organizer'));
+
+            $pdo->beginTransaction();
+            $evtStmt = $pdo->prepare("SELECT title FROM EVENT WHERE event_id = ?");
+            $evtStmt->execute([$eid]);
+            $evtTitle = $evtStmt->fetchColumn();
+            if (!$evtTitle) {
+                $pdo->rollBack();
+                respond(['ok' => false, 'message' => 'Event not found.'], 404);
+            }
+
             $stmt = $pdo->prepare("UPDATE EVENT SET event_status = 'X', review_remarks = ? WHERE event_id = ?");
-            $stmt->execute([$reason, $in['event_id']]);
+            $stmt->execute([$reason, $eid]);
+
+            // Fetch registered participants before invalidating their passes
+            $regAccStmt = $pdo->prepare("
+                SELECT DISTINCT p.account_id
+                FROM REGISTRATION r
+                JOIN PARTICIPANT p ON p.participant_id = r.participant_id
+                WHERE r.event_id = ? AND r.reg_status IN ('R', 'W', 'A')
+            ");
+            $regAccStmt->execute([$eid]);
+            $affectedAccounts = $regAccStmt->fetchAll(PDO::FETCH_COLUMN);
+
+            // Invalidate active registrations for this event
+            $cancelRegs = $pdo->prepare("UPDATE REGISTRATION SET reg_status = 'C' WHERE event_id = ? AND reg_status IN ('R', 'W')");
+            $cancelRegs->execute([$eid]);
+
+            // Notify every affected participant
+            foreach ($affectedAccounts as $accId) {
+                $ntfId = nextPrefixedId($pdo, 'NOTIFICATION', 'notification_id', 'NTF-2026-', 4, 1);
+                $ntf = $pdo->prepare("
+                    INSERT INTO NOTIFICATION (notification_id, account_id, event_id, title, message, notification_type, is_read)
+                    VALUES (?, ?, ?, 'Event Cancelled', ?, 'Cancellation', 'N')
+                ");
+                $ntf->execute([$ntfId, $accId, $eid, "\"{$evtTitle}\" has been cancelled: {$reason}"]);
+            }
+            $pdo->commit();
+
             respond([
                 'ok' => true,
-                'message' => "Cancelled event {$in['event_id']} (status = X)",
-                'sql' => "UPDATE EVENT SET event_status='X', review_remarks='{$reason}' WHERE event_id='{$in['event_id']}';",
-                'sdd_ref' => 'Process 3.3 (SDD p.37) · Table 4.2.6 EVENT (Soft-Delete)',
+                'notified_count' => count($affectedAccounts),
+                'message' => "Cancelled event {$eid} and notified " . count($affectedAccounts) . " participant(s).",
             ]);
         }
 
@@ -487,8 +632,6 @@ try {
             respond([
                 'ok' => true,
                 'message' => "Deleted event {$in['event_id']} from database",
-                'sql' => "DELETE FROM EVENT WHERE event_id='{$in['event_id']}';",
-                'sdd_ref' => 'Process 3.3 (SDD p.37) · Table 4.2.6 EVENT (Hard Delete)',
             ]);
         }
 
@@ -497,8 +640,26 @@ try {
         // -----------------------------------------------------------------
         case 'register_event': {
             requireFields($in, ['participant_id', 'event_id']);
-            $pid = $in['participant_id'];
-            $eid = $in['event_id'];
+            $pid = (string)$in['participant_id'];
+            $eid = (string)$in['event_id'];
+
+            $evtStmt = $pdo->prepare("
+                SELECT e.title, e.capacity, e.event_status,
+                       (SELECT COUNT(*) FROM REGISTRATION r WHERE r.event_id = e.event_id AND r.reg_status IN ('R', 'A')) AS registered_count
+                FROM EVENT e
+                WHERE e.event_id = ?
+            ");
+            $evtStmt->execute([$eid]);
+            $evt = $evtStmt->fetch();
+            if (!$evt) {
+                respond(['ok' => false, 'message' => 'Event not found.'], 404);
+            }
+            if ($evt['event_status'] !== 'A') {
+                respond(['ok' => false, 'message' => 'Registration is only open for approved events.'], 400);
+            }
+            if ((int)$evt['capacity'] > 0 && (int)$evt['registered_count'] >= (int)$evt['capacity']) {
+                respond(['ok' => false, 'message' => 'This event has reached full capacity.'], 409);
+            }
 
             $chk = $pdo->prepare("SELECT registration_id, reg_status FROM REGISTRATION WHERE participant_id = ? AND event_id = ?");
             $chk->execute([$pid, $eid]);
@@ -508,17 +669,15 @@ try {
             if ($existing) {
                 if ($existing['reg_status'] === 'R' || $existing['reg_status'] === 'A') {
                     $pdo->rollBack();
-                    respond(['ok' => false, 'message' => 'Participant is already registered for this event.'], 409);
+                    respond(['ok' => false, 'message' => 'You are already registered for this event.'], 409);
                 }
                 $regId = $existing['registration_id'];
                 $upd = $pdo->prepare("UPDATE REGISTRATION SET reg_status = 'R', reg_datetime = CURRENT_TIMESTAMP WHERE participant_id = ? AND event_id = ?");
                 $upd->execute([$pid, $eid]);
-                $sqlText = "UPDATE REGISTRATION SET reg_status='R', reg_datetime=NOW() WHERE participant_id='{$pid}' AND event_id='{$eid}';";
             } else {
                 $regId = nextPrefixedId($pdo, 'REGISTRATION', 'registration_id', 'REG-2026-', 4, 1);
                 $ins = $pdo->prepare("INSERT INTO REGISTRATION (registration_id, participant_id, event_id, reg_status) VALUES (?, ?, ?, 'R')");
                 $ins->execute([$regId, $pid, $eid]);
-                $sqlText = "INSERT INTO REGISTRATION (registration_id, participant_id, event_id, reg_status) VALUES ('{$regId}', '{$pid}', '{$eid}', 'R');";
             }
 
             // Send notification to participant's account
@@ -531,16 +690,27 @@ try {
                     INSERT INTO NOTIFICATION (notification_id, account_id, event_id, title, message, notification_type, is_read)
                     VALUES (?, ?, ?, 'Registration Confirmed', ?, 'Reminder', 'N')
                 ");
-                $ntfStmt->execute([$ntfId, $accId, $eid, "Your ticket {$regId} for {$eid} is confirmed."]);
+                $ntfStmt->execute([$ntfId, $accId, $eid, "Your pass {$regId} for {$evt['title']} is confirmed."]);
             }
             $pdo->commit();
 
             respond([
                 'ok' => true,
                 'registration_id' => $regId,
-                'message' => "Registered ({$regId}) and notification sent",
-                'sql' => $sqlText,
-                'sdd_ref' => 'Process 4.1 (SDD p.40) · Tables REGISTRATION & NOTIFICATION',
+                'message' => "Registered successfully ({$regId})",
+            ]);
+        }
+
+        case 'update_registration_status': {
+            requireFields($in, ['participant_id', 'event_id', 'reg_status']);
+            $status = in_array($in['reg_status'], ['R', 'A', 'C', 'W'], true) ? (string)$in['reg_status'] : 'R';
+            $stmt = $pdo->prepare("UPDATE REGISTRATION SET reg_status = ? WHERE participant_id = ? AND event_id = ?");
+            $stmt->execute([$status, $in['participant_id'], $in['event_id']]);
+            respond([
+                'ok' => true,
+                'message' => $status === 'A'
+                    ? 'Participant checked in as Attended.'
+                    : "Registration status updated to '{$status}'.",
             ]);
         }
 
@@ -684,15 +854,40 @@ try {
 
         case 'update_user': {
             requireFields($in, ['account_id', 'role', 'account_status']);
+            $accId = (string)$in['account_id'];
             $role = in_array($in['role'], ['participant', 'organizer', 'admin'], true) ? (string)$in['role'] : 'participant';
             $status = in_array($in['account_status'], ['A', 'S', 'I'], true) ? (string)$in['account_status'] : 'A';
+
+            $pdo->beginTransaction();
             $stmt = $pdo->prepare("UPDATE ACCOUNT SET role = ?, account_status = ? WHERE account_id = ?");
-            $stmt->execute([$role, $status, $in['account_id']]);
+            $stmt->execute([$role, $status, $accId]);
+
+            if ($role === 'organizer') {
+                $hasOrg = $pdo->prepare("SELECT 1 FROM ORGANIZER WHERE account_id = ?");
+                $hasOrg->execute([$accId]);
+                if (!$hasOrg->fetch()) {
+                    $nameStmt = $pdo->prepare("SELECT full_name FROM PARTICIPANT WHERE account_id = ? LIMIT 1");
+                    $nameStmt->execute([$accId]);
+                    $fullName = (string)($nameStmt->fetchColumn() ?: 'Campus Organizer');
+                    $orgId = trim((string)($in['organization_id'] ?? ''));
+                    if ($orgId === '') {
+                        $orgId = (string)($pdo->query("SELECT organization_id FROM ORGANIZATION WHERE verification_status = 'A' ORDER BY organization_id ASC LIMIT 1")->fetchColumn() ?: '');
+                        if ($orgId === '') {
+                            $orgId = (string)($pdo->query("SELECT organization_id FROM ORGANIZATION ORDER BY organization_id ASC LIMIT 1")->fetchColumn() ?: '');
+                        }
+                    }
+                    if ($orgId !== '') {
+                        $ognId = nextPrefixedId($pdo, 'ORGANIZER', 'organizer_id', 'OGN-', 4, 1001);
+                        $insOgn = $pdo->prepare("INSERT INTO ORGANIZER (organizer_id, account_id, organization_id, full_name, position) VALUES (?, ?, ?, ?, 'Club Representative')");
+                        $insOgn->execute([$ognId, $accId, $orgId, $fullName]);
+                    }
+                }
+            }
+            $pdo->commit();
+
             respond([
                 'ok' => true,
-                'message' => "Updated {$in['account_id']} (role={$role}, status={$status})",
-                'sql' => "UPDATE ACCOUNT SET role='{$role}', account_status='{$status}' WHERE account_id='{$in['account_id']}';",
-                'sdd_ref' => 'Process 8.1 (SDD p.70) · Table 4.2.1 ACCOUNT',
+                'message' => "Updated {$accId} (role={$role}, status={$status})",
             ]);
         }
 

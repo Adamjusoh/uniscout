@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../widgets/shared_widgets.dart';
 
-/// SDD Section 3.3 (Pages 29-39): Organizer Manage Events (Create, Edit, Cancel).
+/// Organizer Manage Events: Create, Edit, View Attendees / Check-In, and Cancel.
 class OrganizerEventsTab extends StatelessWidget {
   const OrganizerEventsTab({super.key, required this.controller});
 
@@ -14,7 +14,8 @@ class OrganizerEventsTab extends StatelessWidget {
     final orgEvents = controller.events
         .where(
           (e) =>
-              e['organizer_id'] == oid || controller.currentRole == 'admin',
+              (oid.isNotEmpty && e['organizer_id'] == oid) ||
+              controller.currentRole == 'admin',
         )
         .toList();
 
@@ -31,14 +32,16 @@ class OrganizerEventsTab extends StatelessWidget {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
               FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          CreateEditEventScreen(controller: controller),
-                    ),
-                  );
-                },
+                onPressed: oid.isEmpty
+                    ? null
+                    : () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                CreateEditEventScreen(controller: controller),
+                          ),
+                        );
+                      },
                 style: FilledButton.styleFrom(
                   backgroundColor: UniScoutColors.primary,
                 ),
@@ -54,6 +57,9 @@ class OrganizerEventsTab extends StatelessWidget {
               child: Center(child: Text('No events created yet.')),
             ),
           ...orgEvents.map((e) {
+            final eid = e['event_id'] as String;
+            final regCount =
+                int.tryParse(e['registered_count']?.toString() ?? '0') ?? 0;
             return Card(
               margin: const EdgeInsets.only(bottom: 12),
               shape: RoundedRectangleBorder(
@@ -68,14 +74,17 @@ class OrganizerEventsTab extends StatelessWidget {
                     Row(
                       children: [
                         Text(
-                          e['event_id'] as String,
+                          eid,
                           style: const TextStyle(
                             fontWeight: FontWeight.w800,
                             color: UniScoutColors.primary,
                           ),
                         ),
                         const Spacer(),
-                        StatusBadge(code: e['event_status'] as String),
+                        StatusBadge(
+                          code: e['event_status'] as String,
+                          domain: StatusDomain.event,
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -94,12 +103,24 @@ class OrganizerEventsTab extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      'Start: ${e['start_datetime']} · Quota: ${e['capacity']} Seats',
+                      'Start: ${e['start_datetime']} · Registered: $regCount / ${e['capacity']}',
                       style: const TextStyle(
                         fontSize: 12,
                         color: UniScoutColors.muted,
                       ),
                     ),
+                    if ((e['review_remarks'] as String?)?.isNotEmpty == true)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Remarks: ${e['review_remarks']}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontStyle: FontStyle.italic,
+                            color: UniScoutColors.muted,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
@@ -107,7 +128,7 @@ class OrganizerEventsTab extends StatelessWidget {
                       children: [
                         OutlinedButton.icon(
                           icon: const Icon(Icons.edit_outlined, size: 16),
-                          label: const Text('Edit campus event'),
+                          label: const Text('Edit'),
                           onPressed: () {
                             Navigator.of(context).push(
                               MaterialPageRoute<void>(
@@ -119,10 +140,24 @@ class OrganizerEventsTab extends StatelessWidget {
                             );
                           },
                         ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.people_outline, size: 16),
+                          label: Text('Attendees ($regCount)'),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => EventAttendeesScreen(
+                                  controller: controller,
+                                  event: e,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                         if (e['event_status'] != 'X')
                           OutlinedButton.icon(
                             icon: const Icon(Icons.cancel_outlined, size: 16),
-                            label: const Text('Cancel event'),
+                            label: const Text('Cancel'),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: UniScoutColors.danger,
                             ),
@@ -150,7 +185,99 @@ class OrganizerEventsTab extends StatelessWidget {
   }
 }
 
-/// SDD Pages 32 & 36: "Create Campus Event" & "Edit campus event" full page.
+/// Live attendee roster and check-in screen for Organizers.
+class EventAttendeesScreen extends StatelessWidget {
+  const EventAttendeesScreen({
+    super.key,
+    required this.controller,
+    required this.event,
+  });
+
+  final UniScoutController controller;
+  final Map<String, dynamic> event;
+
+  @override
+  Widget build(BuildContext context) {
+    final eid = event['event_id'] as String;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final attendees = controller.registrations
+            .where((r) => r['event_id'] == eid)
+            .toList();
+        return Scaffold(
+          appBar: AppBar(title: Text('Attendees · ${event['title']}')),
+          body: attendees.isEmpty
+              ? const Center(
+                  child: Text('No participants have registered yet.'),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: attendees.length,
+                  itemBuilder: (ctx, i) {
+                    final r = attendees[i];
+                    final status = r['reg_status'] as String;
+                    final isAttended = status == 'A';
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: UniScoutColors.border),
+                      ),
+                      child: ListTile(
+                        title: Text(
+                          (r['participant_name'] as String?) ??
+                              (r['participant_id'] as String),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          '${r['participant_code'] ?? ''} · ${r['registration_id']}',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            StatusBadge(
+                              code: status,
+                              domain: StatusDomain.registration,
+                            ),
+                            if (status == 'R' || status == 'A') ...[
+                              const SizedBox(width: 8),
+                              IconButton(
+                                tooltip: isAttended
+                                    ? 'Mark Registered'
+                                    : 'Check In (Attended)',
+                                icon: Icon(
+                                  isAttended
+                                      ? Icons.check_circle
+                                      : Icons.how_to_reg_outlined,
+                                  color: isAttended
+                                      ? UniScoutColors.success
+                                      : UniScoutColors.primary,
+                                ),
+                                onPressed: () => runCrudAction(
+                                  context,
+                                  () => controller.updateRegistrationStatus(
+                                    participantId:
+                                        r['participant_id'] as String,
+                                    eventId: eid,
+                                    regStatus: isAttended ? 'R' : 'A',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        );
+      },
+    );
+  }
+}
+
+/// Create or Edit a Campus Event with date/time pickers and validation.
 class CreateEditEventScreen extends StatefulWidget {
   const CreateEditEventScreen({
     super.key,
@@ -175,37 +302,51 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
   late final TextEditingController _deadlineCtrl;
   late String _categoryId;
   late String _mode;
-  bool _fikOnly = true;
-  bool _bannerUploaded = false;
+  bool _fikOnly = false;
 
   bool get _isEdit => widget.existing != null;
+
+  static String _formatSqlDateTime(DateTime dt) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
+        '${two(dt.hour)}:${two(dt.minute)}:00';
+  }
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
+    final defaultStart = DateTime.now().add(const Duration(days: 7));
+    final startDt = DateTime(
+      defaultStart.year,
+      defaultStart.month,
+      defaultStart.day,
+      9,
+      0,
+    );
+    final endDt = startDt.add(const Duration(hours: 4));
+    final deadlineDt = startDt.subtract(const Duration(days: 1));
+
     _titleCtrl = TextEditingController(text: (e?['title'] as String?) ?? '');
-    _descCtrl = TextEditingController(
-      text: (e?['description'] as String?) ??
-          'Build Flutter widgets, explore state management, and create a full-stack mobile app.',
-    );
-    _venueCtrl = TextEditingController(
-      text: (e?['location'] as String?) ?? 'Makmal Al-Biruni 3, FIK',
-    );
+    _descCtrl =
+        TextEditingController(text: (e?['description'] as String?) ?? '');
+    _venueCtrl = TextEditingController(text: (e?['location'] as String?) ?? '');
     _startCtrl = TextEditingController(
-      text: (e?['start_datetime'] as String?) ?? '2026-12-18 09:00:00',
+      text: (e?['start_datetime'] as String?) ?? _formatSqlDateTime(startDt),
     );
     _endCtrl = TextEditingController(
-      text: (e?['end_datetime'] as String?) ?? '2026-12-18 17:00:00',
+      text: (e?['end_datetime'] as String?) ?? _formatSqlDateTime(endDt),
     );
     _capacityCtrl = TextEditingController(
       text: (e?['capacity']?.toString()) ?? '50',
     );
     _deadlineCtrl = TextEditingController(
-      text: (e?['reg_deadline'] as String?) ?? '2026-12-15 23:59:59',
+      text: (e?['reg_deadline'] as String?) ?? _formatSqlDateTime(deadlineDt),
     );
     _categoryId = (e?['category_id'] as String?) ??
-        (widget.controller.categories.first['category_id'] as String);
+        (widget.controller.categories.isNotEmpty
+            ? widget.controller.categories.first['category_id'] as String
+            : '');
     _mode = (e?['event_mode'] as String?) ?? 'Physical';
     _fikOnly = ((e?['eligibility_criteria'] as String?) ?? '')
         .toLowerCase()
@@ -224,24 +365,51 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _pickDateTime(TextEditingController ctrl) async {
+    final initial = DateTime.tryParse(ctrl.text.replaceFirst(' ', 'T')) ??
+        DateTime.now().add(const Duration(days: 1));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2035),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null || !mounted) return;
+    final combined = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+    setState(() => ctrl.text = _formatSqlDateTime(combined));
+  }
+
+  Future<void> _submit({required String targetStatus}) async {
     final messenger = ScaffoldMessenger.of(context);
     if (_titleCtrl.text.trim().isEmpty ||
+        _descCtrl.text.trim().isEmpty ||
         _startCtrl.text.trim().isEmpty ||
-        _deadlineCtrl.text.trim().isEmpty) {
+        _endCtrl.text.trim().isEmpty ||
+        _deadlineCtrl.text.trim().isEmpty ||
+        _categoryId.isEmpty) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Please fill in all required fields'),
+          content: Text('Please fill in all required fields.'),
           backgroundColor: UniScoutColors.danger,
         ),
       );
       return;
     }
-    if ((_mode == 'Physical' || _mode == 'Hybrid') &&
-        _venueCtrl.text.trim().isEmpty) {
+    if (_venueCtrl.text.trim().isEmpty) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Please enter venue/location'),
+          content: Text('Please enter the event venue or online meeting link.'),
           backgroundColor: UniScoutColors.danger,
         ),
       );
@@ -251,7 +419,38 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
     if (cap <= 0) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Invalid capacity quota'),
+          content: Text('Capacity quota must be a positive number.'),
+          backgroundColor: UniScoutColors.danger,
+        ),
+      );
+      return;
+    }
+
+    final startDt = DateTime.tryParse(_startCtrl.text.replaceFirst(' ', 'T'));
+    final endDt = DateTime.tryParse(_endCtrl.text.replaceFirst(' ', 'T'));
+    final deadDt = DateTime.tryParse(_deadlineCtrl.text.replaceFirst(' ', 'T'));
+    if (startDt == null || endDt == null || deadDt == null) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Use YYYY-MM-DD HH:MM:SS format for date & time fields.'),
+          backgroundColor: UniScoutColors.danger,
+        ),
+      );
+      return;
+    }
+    if (endDt.isBefore(startDt)) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('End date/time must be after start date/time.'),
+          backgroundColor: UniScoutColors.danger,
+        ),
+      );
+      return;
+    }
+    if (deadDt.isAfter(startDt)) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Registration deadline must be before event start.'),
           backgroundColor: UniScoutColors.danger,
         ),
       );
@@ -277,7 +476,7 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
               regDeadline: _deadlineCtrl.text.trim(),
               capacity: cap,
               eligibilityCriteria: eligibility,
-              eventStatus: 'P',
+              eventStatus: targetStatus,
             )
           : widget.controller.createEvent(
               organizerId: widget.controller.currentOrganizerId,
@@ -291,11 +490,13 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
               regDeadline: _deadlineCtrl.text.trim(),
               capacity: cap,
               eligibilityCriteria: eligibility,
-              eventStatus: 'P',
+              eventStatus: targetStatus,
             ),
-      fallbackMessage: _isEdit
-          ? 'Changes submitted for review'
-          : 'Event submitted for faculty approval',
+      fallbackMessage: targetStatus == 'D'
+          ? 'Event saved as draft'
+          : _isEdit
+              ? 'Changes submitted for review'
+              : 'Event submitted for approval',
     );
     if (ok && mounted) {
       Navigator.of(context).pop();
@@ -310,13 +511,13 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              _isEdit ? 'Edit campus event' : 'Create Campus Event',
+              _isEdit ? 'Edit Campus Event' : 'Create Campus Event',
               style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
             ),
             Text(
               _isEdit
-                  ? 'Published event • Changes require review'
-                  : 'Step 1 of 2',
+                  ? 'Changes will be reviewed by administration'
+                  : 'Fill in event details below',
               style: TextStyle(
                 fontSize: 12,
                 color: _isEdit ? UniScoutColors.primary : UniScoutColors.muted,
@@ -328,85 +529,40 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          if (!_isEdit) ...[
-            LinearProgressIndicator(
-              value: 0.5,
-              backgroundColor: UniScoutColors.border,
-              color: UniScoutColors.primary,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            const SizedBox(height: 16),
-            InkWell(
-              onTap: () => setState(() => _bannerUploaded = !_bannerUploaded),
-              child: Container(
-                height: 110,
-                decoration: BoxDecoration(
-                  color: UniScoutColors.primarySoft,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: UniScoutColors.primary.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      _bannerUploaded
-                          ? Icons.check_circle
-                          : Icons.image_outlined,
-                      size: 32,
-                      color: UniScoutColors.primary,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _bannerUploaded
-                          ? 'Event banner selected (16:9)'
-                          : 'Tap to upload event banner (16:9)',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: UniScoutColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
           TextField(
             controller: _titleCtrl,
             decoration: const InputDecoration(
-              labelText: 'Event Title',
-              hintText: 'Enter event title',
+              labelText: 'Event Title *',
+              hintText: 'e.g. UniSZA Flutter Mobile Workshop',
               border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 14),
-          if (_isEdit) ...[
-            TextField(
-              controller: _descCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'About this event',
-                border: OutlineInputBorder(),
-              ),
+          TextField(
+            controller: _descCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'About this event *',
+              hintText: 'Describe objectives, agenda, and speaker details...',
+              border: OutlineInputBorder(),
             ),
-            const SizedBox(height: 14),
-          ],
-          LabeledDropdown<String>(
-            label: 'Category',
-            value: _categoryId,
-            items: widget.controller.categories
-                .map(
-                  (c) => DropdownMenuItem<String>(
-                    value: c['category_id'] as String,
-                    child: Text(c['category_name'] as String),
-                  ),
-                )
-                .toList(),
-            onChanged: (v) =>
-                setState(() => _categoryId = v ?? _categoryId),
           ),
+          const SizedBox(height: 14),
+          if (widget.controller.categories.isNotEmpty)
+            LabeledDropdown<String>(
+              label: 'Category',
+              value: _categoryId,
+              items: widget.controller.categories
+                  .map(
+                    (c) => DropdownMenuItem<String>(
+                      value: c['category_id'] as String,
+                      child: Text(c['category_name'] as String),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) =>
+                  setState(() => _categoryId = v ?? _categoryId),
+            ),
           const SizedBox(height: 14),
           const Text(
             'Mode',
@@ -429,14 +585,29 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
             }).toList(),
           ),
           const SizedBox(height: 14),
+          TextField(
+            controller: _venueCtrl,
+            decoration: InputDecoration(
+              labelText: _mode == 'Online'
+                  ? 'Meeting Link / Platform *'
+                  : 'Venue / Location *',
+              hintText: _mode == 'Online'
+                  ? 'e.g. Google Meet / Zoom'
+                  : 'e.g. Software Lab 3, Block D, UniSZA Besut Campus',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
                 child: TextField(
-                  controller: _venueCtrl,
+                  controller: _startCtrl,
+                  readOnly: true,
+                  onTap: () => _pickDateTime(_startCtrl),
                   decoration: const InputDecoration(
-                    labelText: 'Venue / Location',
-                    hintText: 'e.g. Makmal Al-Biruni 3',
+                    labelText: 'Start Date & Time *',
+                    suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -444,9 +615,12 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: TextField(
-                  controller: _startCtrl,
+                  controller: _endCtrl,
+                  readOnly: true,
+                  onTap: () => _pickDateTime(_endCtrl),
                   decoration: const InputDecoration(
-                    labelText: 'Start Date & Time',
+                    labelText: 'End Date & Time *',
+                    suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -454,66 +628,54 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          if (_isEdit)
-            TextField(
-              controller: _endCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Ends Date & Time',
-                border: OutlineInputBorder(),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _capacityCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Capacity Quota *',
+                    hintText: 'e.g. 50',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
               ),
-            )
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _capacityCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Capacity Quota',
-                      hintText: 'e.g. 50 Seats',
-                      border: OutlineInputBorder(),
-                    ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _deadlineCtrl,
+                  readOnly: true,
+                  onTap: () => _pickDateTime(_deadlineCtrl),
+                  decoration: const InputDecoration(
+                    labelText: 'Registration Deadline *',
+                    suffixIcon: Icon(Icons.event_busy_outlined, size: 18),
+                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _deadlineCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Registration Deadline',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
-          if (!_isEdit)
-            SwitchListTile(
-              title: const Text(
-                'Open to FIK Students Only',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-              subtitle: const Text(
-                'Limit eligibility to your faculty',
-                style: TextStyle(fontSize: 12),
-              ),
-              value: _fikOnly,
-              onChanged: (v) => setState(() => _fikOnly = v),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: UniScoutColors.border),
-              ),
-            )
-          else
-            const Text(
-              'Existing registrations will be kept. Approved changes will be shared with participants.',
-              style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
+          SwitchListTile(
+            title: const Text(
+              'Open to FIK Students Only',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
             ),
+            subtitle: const Text(
+              'Limit eligibility to Faculty of Informatics & Computing',
+              style: TextStyle(fontSize: 12),
+            ),
+            value: _fikOnly,
+            onChanged: (v) => setState(() => _fikOnly = v),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: UniScoutColors.border),
+            ),
+          ),
           const SizedBox(height: 20),
           FilledButton(
-            onPressed: _submit,
+            onPressed: () => _submit(targetStatus: 'P'),
             style: FilledButton.styleFrom(
               backgroundColor: UniScoutColors.primary,
               padding: const EdgeInsets.symmetric(vertical: 16),
@@ -526,13 +688,24 @@ class _CreateEditEventScreenState extends State<CreateEditEventScreen> {
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
+          const SizedBox(height: 10),
+          OutlinedButton(
+            onPressed: () => _submit(targetStatus: 'D'),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            child: const Text('SAVE AS DRAFT'),
+          ),
         ],
       ),
     );
   }
 }
 
-/// SDD Section 3.3.3 (Page 39): Cancel event screen with reason & acknowledgement checkbox.
+/// Cancel event screen with required reason & participant notification acknowledgement.
 class CancelEventScreen extends StatefulWidget {
   const CancelEventScreen({
     super.key,
@@ -548,10 +721,8 @@ class CancelEventScreen extends StatefulWidget {
 }
 
 class _CancelEventScreenState extends State<CancelEventScreen> {
-  final _reasonCtrl = TextEditingController(
-    text: 'Venue is unavailable due to a scheduling conflict.',
-  );
-  bool _acknowledged = true;
+  final _reasonCtrl = TextEditingController();
+  bool _acknowledged = false;
 
   @override
   void dispose() {
@@ -564,7 +735,7 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
     if (_reasonCtrl.text.trim().isEmpty) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Please enter a reason for cancellation'),
+          content: Text('Please enter a reason for cancellation.'),
           backgroundColor: UniScoutColors.danger,
         ),
       );
@@ -574,7 +745,7 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
       messenger.showSnackBar(
         const SnackBar(
           content: Text(
-            'Please confirm you understand this affects all registered participants',
+            'Please confirm you understand this affects all registered participants.',
           ),
           backgroundColor: UniScoutColors.danger,
         ),
@@ -597,7 +768,7 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
   Widget build(BuildContext context) {
     final e = widget.event;
     return Scaffold(
-      appBar: AppBar(title: const Text('Cancel event')),
+      appBar: AppBar(title: const Text('Cancel Event')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -619,7 +790,7 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
                 ),
                 SizedBox(height: 4),
                 Text(
-                  'Use this only if the event cannot go ahead.',
+                  'All active registrations will be cancelled and affected participants will receive a cancellation notification.',
                   style: TextStyle(color: UniScoutColors.danger, fontSize: 12),
                 ),
               ],
@@ -665,25 +836,16 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
             controller: _reasonCtrl,
             maxLines: 3,
             decoration: const InputDecoration(
+              hintText: 'Explain why this event must be cancelled...',
               border: OutlineInputBorder(),
             ),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Participants will be notified',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Registrations and admission passes will be invalidated. The event will no longer accept registrations.',
-            style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
           ),
           const SizedBox(height: 14),
           CheckboxListTile(
             value: _acknowledged,
             onChanged: (v) => setState(() => _acknowledged = v ?? false),
             title: const Text(
-              'I understand this affects all registered participants.',
+              'I understand this invalidates admission passes and notifies all registered participants.',
               style: TextStyle(fontSize: 13, color: UniScoutColors.danger),
             ),
             controlAffinity: ListTileControlAffinity.leading,
@@ -703,7 +865,7 @@ class _CancelEventScreenState extends State<CancelEventScreen> {
           const SizedBox(height: 8),
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Keep event'),
+            child: const Text('Keep Event'),
           ),
         ],
       ),

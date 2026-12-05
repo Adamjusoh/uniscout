@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../widgets/shared_widgets.dart';
 
-/// SDD Section 3.5 (Pages 51, 54, 57): Event Approvals (`GUI/Event Approvals.png`).
+/// Admin Event Approvals with real venue clash detection and custom review remarks.
 class AdminApprovalsTab extends StatefulWidget {
   const AdminApprovalsTab({super.key, required this.controller});
 
@@ -15,17 +15,47 @@ class AdminApprovalsTab extends StatefulWidget {
 class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
   String _statusTab = 'P';
 
+  DateTime? _parseSqlDate(dynamic raw) {
+    if (raw == null) return null;
+    return DateTime.tryParse(raw.toString().replaceFirst(' ', 'T'));
+  }
+
+  /// Checks whether [event] clashes on venue + time with another Approved/Pending event.
+  List<Map<String, dynamic>> _findVenueClashes(Map<String, dynamic> event) {
+    final mode = (event['event_mode'] as String?) ?? 'Physical';
+    if (mode == 'Online') return [];
+    final loc = (event['location'] as String? ?? '').trim().toLowerCase();
+    final start = _parseSqlDate(event['start_datetime']);
+    final end = _parseSqlDate(event['end_datetime']);
+    if (loc.isEmpty || start == null || end == null) return [];
+
+    return widget.controller.events.where((other) {
+      if (other['event_id'] == event['event_id']) return false;
+      final otherStatus = other['event_status'] as String?;
+      if (otherStatus != 'A' && otherStatus != 'P') return false;
+      final otherLoc = (other['location'] as String? ?? '').trim().toLowerCase();
+      if (otherLoc != loc) return false;
+      final oStart = _parseSqlDate(other['start_datetime']);
+      final oEnd = _parseSqlDate(other['end_datetime']);
+      if (oStart == null || oEnd == null) return false;
+      return start.isBefore(oEnd) && end.isAfter(oStart);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final pendingCount = widget.controller.events
+    final pendingEvents = widget.controller.events
         .where((e) => e['event_status'] == 'P')
+        .toList();
+    final totalClashes = pendingEvents
+        .where((e) => _findVenueClashes(e).isNotEmpty)
         .length;
     final filtered = widget.controller.events
         .where((e) => e['event_status'] == _statusTab)
         .toList();
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
       children: [
         const Text(
           'Event Approvals',
@@ -38,7 +68,7 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
         const SizedBox(height: 12),
         Row(
           children: [
-            ('P', 'Pending ($pendingCount)'),
+            ('P', 'Pending (${pendingEvents.length})'),
             ('A', 'Approved'),
             ('R', 'Rejected'),
           ].map((pair) {
@@ -56,20 +86,36 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: UniScoutColors.warning.withValues(alpha: 0.1),
+            color: (totalClashes > 0
+                    ? UniScoutColors.danger
+                    : UniScoutColors.success)
+                .withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: UniScoutColors.warning.withValues(alpha: 0.3),
+              color: (totalClashes > 0
+                      ? UniScoutColors.danger
+                      : UniScoutColors.success)
+                  .withValues(alpha: 0.3),
             ),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.radar, color: UniScoutColors.warning),
-              SizedBox(width: 10),
+              Icon(
+                totalClashes > 0 ? Icons.warning_amber_rounded : Icons.radar,
+                color: totalClashes > 0
+                    ? UniScoutColors.danger
+                    : UniScoutColors.success,
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  "Automated Venue Radar: No active clashes detected for today's submissions.",
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  totalClashes > 0
+                      ? 'Venue Radar: $totalClashes pending submission(s) have a venue schedule clash.'
+                      : 'Venue Radar: No venue schedule clashes detected across pending submissions.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
@@ -77,11 +123,17 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
         ),
         const SizedBox(height: 14),
         if (filtered.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: Text('No pending events found')),
+          Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Text(
+                'No ${_statusTab == 'P' ? 'pending' : _statusTab == 'A' ? 'approved' : 'rejected'} events found.',
+              ),
+            ),
           ),
         ...filtered.map((e) {
+          final clashes = _findVenueClashes(e);
+          final hasClash = clashes.isNotEmpty;
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
             shape: RoundedRectangleBorder(
@@ -126,7 +178,10 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
                           ],
                         ),
                       ),
-                      StatusBadge(code: e['event_status'] as String),
+                      StatusBadge(
+                        code: e['event_status'] as String,
+                        domain: StatusDomain.event,
+                      ),
                     ],
                   ),
                   const Divider(height: 20),
@@ -156,7 +211,7 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
                       ),
                       _InfoPill(
                         Icons.workspace_premium_outlined,
-                        'Merit Category: ${e['category_name']}',
+                        'Category: ${e['category_name']}',
                       ),
                     ],
                   ),
@@ -168,18 +223,36 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: UniScoutColors.success.withValues(alpha: 0.1),
+                      color: (hasClash
+                              ? UniScoutColors.danger
+                              : UniScoutColors.success)
+                          .withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Text(
-                      '✓ Venue Available (No Clashing Schedule)',
+                    child: Text(
+                      hasClash
+                          ? '⚠ Clashes with ${clashes.map((c) => c['title']).join(', ')}'
+                          : '✓ Venue Available (No Clashing Schedule)',
                       style: TextStyle(
-                        color: UniScoutColors.success,
+                        color: hasClash
+                            ? UniScoutColors.danger
+                            : UniScoutColors.success,
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
+                  if ((e['review_remarks'] as String?)?.isNotEmpty == true)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Remarks: ${e['review_remarks']}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: UniScoutColors.muted,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 14),
                   Row(
                     children: [
@@ -226,14 +299,34 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
     required Map<String, dynamic> event,
     required bool approve,
   }) async {
+    final remarksCtrl = TextEditingController(
+      text: approve
+          ? 'Approved and cleared for publication.'
+          : 'Requires revision before approval.',
+    );
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(approve ? 'Confirm Approval' : 'Confirm Rejection'),
-        content: Text(
-          approve
-              ? 'Approve and publish "${event['title']}"?'
-              : 'Reject "${event['title']}" and notify the organizer?',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              approve
+                  ? 'Approve and publish "${event['title']}"?'
+                  : 'Reject "${event['title']}" and notify the organizer?',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: remarksCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Review Remarks',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -251,19 +344,21 @@ class _AdminApprovalsTabState extends State<AdminApprovalsTab> {
         ],
       ),
     );
+    final remarks = remarksCtrl.text.trim();
+    remarksCtrl.dispose();
     if (confirmed != true || !context.mounted) return;
     await runCrudAction(
       context,
       () => widget.controller.reviewEvent(
         eventId: event['event_id'] as String,
         status: approve ? 'A' : 'R',
-        remarks: approve
-            ? 'Event approved successfully'
-            : 'Event rejected during HEPA review',
+        remarks: remarks.isEmpty
+            ? (approve ? 'Approved by Admin' : 'Rejected by Admin')
+            : remarks,
       ),
       fallbackMessage: approve
           ? 'Event approved successfully'
-          : 'Event rejection successfully',
+          : 'Event rejected successfully',
     );
   }
 }
@@ -298,7 +393,7 @@ class _InfoPill extends StatelessWidget {
   }
 }
 
-/// SDD Section 3.8.1 & 3.8.2 (Pages 73 & 77): Manage Users & Organizations.
+/// Admin User & Organization Management.
 class AdminManagementTab extends StatelessWidget {
   const AdminManagementTab({super.key, required this.controller});
 
@@ -341,9 +436,130 @@ class _UsersView extends StatefulWidget {
 
 class _UsersViewState extends State<_UsersView> {
   String _search = '';
-  String _statusFilter = 'A'; // 'A' = Active, 'S' = Suspended, 'ALL' = All users
-  Map<String, dynamic>? _selectedUser;
+  String _statusFilter = 'ALL'; // 'A', 'S', 'ALL'
+  String? _selectedAccountId;
   String _selectedRole = 'participant';
+
+  Future<void> _showCreateUserDialog(BuildContext context) async {
+    final nameCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final passwordCtrl = TextEditingController();
+    final matricCtrl = TextEditingController();
+    String role = 'participant';
+    String orgId = widget.controller.organizations.isNotEmpty
+        ? widget.controller.organizations.first['organization_id'] as String
+        : '';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          title: const Text('Add New User'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Full Name *'),
+                ),
+                TextField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email *'),
+                ),
+                TextField(
+                  controller: passwordCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Initial Password *',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                LabeledDropdown<String>(
+                  label: 'Role',
+                  value: role,
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'participant',
+                      child: Text('Participant'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'organizer',
+                      child: Text('Organizer'),
+                    ),
+                    DropdownMenuItem(value: 'admin', child: Text('Admin')),
+                  ],
+                  onChanged: (v) => setModalState(() => role = v ?? role),
+                ),
+                if (role == 'participant')
+                  TextField(
+                    controller: matricCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Matric Number',
+                    ),
+                  ),
+                if (role == 'organizer' &&
+                    widget.controller.organizations.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  LabeledDropdown<String>(
+                    label: 'Organization',
+                    value: orgId,
+                    items: widget.controller.organizations
+                        .map(
+                          (o) => DropdownMenuItem<String>(
+                            value: o['organization_id'] as String,
+                            child: Text(o['org_name'] as String),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setModalState(() => orgId = v ?? orgId),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty ||
+                    emailCtrl.text.trim().isEmpty ||
+                    passwordCtrl.text.length < 6) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Enter name, email, and a password (min 6 chars).',
+                      ),
+                      backgroundColor: UniScoutColors.danger,
+                    ),
+                  );
+                  return;
+                }
+                final ok = await runCrudAction(
+                  context,
+                  () => widget.controller.createUser(
+                    email: emailCtrl.text.trim(),
+                    fullName: nameCtrl.text.trim(),
+                    role: role,
+                    password: passwordCtrl.text,
+                    participantCode: matricCtrl.text.trim(),
+                    organizationId: role == 'organizer' ? orgId : null,
+                  ),
+                  fallbackMessage: 'User created successfully',
+                );
+                if (ok && ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -365,18 +581,43 @@ class _UsersViewState extends State<_UsersView> {
       return true;
     }).toList();
 
-    final sel = _selectedUser ?? (users.isNotEmpty ? users.first : null);
+    final sel = _selectedAccountId != null
+        ? c.accounts
+            .where((a) => a['account_id'] == _selectedAccountId)
+            .firstOrNull
+        : (users.isNotEmpty ? users.first : null);
+    if (sel != null && _selectedAccountId == null) {
+      _selectedRole = (sel['role'] as String?) ?? 'participant';
+    }
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
       children: [
-        const Text(
-          'Manage users',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-        ),
-        const Text(
-          'UniSZA Administration • Users & Students',
-          style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Manage users',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  'UniSZA Administration • Users & Students',
+                  style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
+                ),
+              ],
+            ),
+            FilledButton.icon(
+              onPressed: () => _showCreateUserDialog(context),
+              style: FilledButton.styleFrom(
+                backgroundColor: UniScoutColors.primary,
+              ),
+              icon: const Icon(Icons.person_add_outlined, size: 16),
+              label: const Text('Add User'),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
         TextField(
@@ -394,9 +635,9 @@ class _UsersViewState extends State<_UsersView> {
         const SizedBox(height: 10),
         Row(
           children: [
+            ('ALL', 'All users'),
             ('A', 'Active'),
             ('S', 'Suspended'),
-            ('ALL', 'All users'),
           ].map((tab) {
             return Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -447,7 +688,7 @@ class _UsersViewState extends State<_UsersView> {
                     ),
                   ),
                   Text(
-                    isSelected ? 'View details' : 'Manage',
+                    isSelected ? 'Selected' : 'Manage',
                     style: const TextStyle(
                       fontSize: 12,
                       color: UniScoutColors.primary,
@@ -457,7 +698,7 @@ class _UsersViewState extends State<_UsersView> {
                 ],
               ),
               onTap: () => setState(() {
-                _selectedUser = u;
+                _selectedAccountId = u['account_id'] as String;
                 _selectedRole = (u['role'] as String?) ?? 'participant';
               }),
             ),
@@ -497,17 +738,16 @@ class _UsersViewState extends State<_UsersView> {
                   ),
                   const SizedBox(height: 8),
                   Row(
-                    children: ['participant', 'organizer'].map((r) {
+                    children: ['participant', 'organizer', 'admin'].map((r) {
                       final active = _selectedRole == r;
                       return Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             label: Center(
                               child: Text(
-                                r == 'participant'
-                                    ? 'Participant'
-                                    : 'Organizer',
+                                r[0].toUpperCase() + r.substring(1),
+                                style: const TextStyle(fontSize: 12),
                               ),
                             ),
                             selected: active,
@@ -517,11 +757,6 @@ class _UsersViewState extends State<_UsersView> {
                         ),
                       );
                     }).toList(),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Organizer access requires a verified organization.',
-                    style: TextStyle(fontSize: 11, color: UniScoutColors.muted),
                   ),
                   const SizedBox(height: 12),
                   Row(
@@ -546,19 +781,21 @@ class _UsersViewState extends State<_UsersView> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () {
-                            final isSusp = sel['account_status'] == 'S';
-                            runCrudAction(
-                              context,
-                              () => c.updateUser(
-                                accountId: sel['account_id'] as String,
-                                role: sel['role'] as String,
-                                accountStatus: isSusp ? 'A' : 'S',
-                              ),
-                              fallbackMessage:
-                                  'User status updated successfully',
-                            );
-                          },
+                          onPressed: sel['account_id'] == c.currentAccountId
+                              ? null
+                              : () {
+                                  final isSusp = sel['account_status'] == 'S';
+                                  runCrudAction(
+                                    context,
+                                    () => c.updateUser(
+                                      accountId: sel['account_id'] as String,
+                                      role: sel['role'] as String,
+                                      accountStatus: isSusp ? 'A' : 'S',
+                                    ),
+                                    fallbackMessage:
+                                        'User status updated successfully',
+                                  );
+                                },
                           style: OutlinedButton.styleFrom(
                             foregroundColor: UniScoutColors.danger,
                           ),
@@ -573,7 +810,7 @@ class _UsersViewState extends State<_UsersView> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Suspension blocks access; it does not delete data.',
+                    'Suspension blocks sign-in access without deleting historical records.',
                     style: TextStyle(fontSize: 11, color: UniScoutColors.muted),
                   ),
                 ],
@@ -616,7 +853,7 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
     }).toList();
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
       children: [
         const Text(
           'Organizations',
@@ -645,7 +882,7 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
           child: Row(
             children: [
               ('ALL', 'All'),
-              ('A', 'Active'),
+              ('A', 'Verified'),
               ('P', 'Pending'),
               ('S', 'Suspended'),
             ].map((tab) {
@@ -687,7 +924,7 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    o['contact_email'] as String,
+                    '${o['org_type']} · ${o['contact_email']}',
                     style: const TextStyle(
                       fontSize: 12,
                       color: UniScoutColors.muted,
@@ -696,7 +933,10 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      StatusBadge(code: o['verification_status'] as String),
+                      StatusBadge(
+                        code: o['verification_status'] as String,
+                        domain: StatusDomain.organization,
+                      ),
                       const Spacer(),
                       Text(
                         o['organization_id'] as String,
@@ -716,12 +956,27 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
                           child: const Text('Update'),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: FilledButton.tonal(
                           onPressed: () =>
                               _showChangeStatusDialog(context, org: o),
-                          child: const Text('Change status'),
+                          child: const Text('Status'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'Delete organization',
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: UniScoutColors.danger,
+                        ),
+                        onPressed: () => runCrudAction(
+                          context,
+                          () => c.deleteOrganization(
+                            o['organization_id'] as String,
+                          ),
+                          fallbackMessage: 'Organization deleted',
                         ),
                       ),
                     ],
@@ -739,7 +994,7 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
             padding: const EdgeInsets.symmetric(vertical: 14),
           ),
           icon: const Icon(Icons.add),
-          label: const Text('+ ADD ORGANIZATION'),
+          label: const Text('ADD ORGANIZATION'),
         ),
       ],
     );
@@ -759,9 +1014,10 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
             label: 'Verification Status',
             value: status,
             items: const [
-              DropdownMenuItem(value: 'A', child: Text('Active')),
+              DropdownMenuItem(value: 'A', child: Text('Verified')),
               DropdownMenuItem(value: 'P', child: Text('Pending')),
               DropdownMenuItem(value: 'S', child: Text('Suspended')),
+              DropdownMenuItem(value: 'R', child: Text('Rejected')),
             ],
             onChanged: (v) => setModalState(() => status = v ?? status),
           ),
@@ -848,8 +1104,9 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
                   value: status,
                   items: const [
                     DropdownMenuItem(value: 'P', child: Text('Pending')),
-                    DropdownMenuItem(value: 'A', child: Text('Active')),
+                    DropdownMenuItem(value: 'A', child: Text('Verified')),
                     DropdownMenuItem(value: 'S', child: Text('Suspended')),
+                    DropdownMenuItem(value: 'R', child: Text('Rejected')),
                   ],
                   onChanged: (v) => setModalState(() => status = v ?? status),
                 ),
@@ -900,65 +1157,54 @@ class _OrganizationsViewState extends State<_OrganizationsView> {
   }
 }
 
-/// SDD Section 3.8.3 (Page 80): View Analytics (`GUI/Campus Engagement Analytics.png`).
-class AdminAnalyticsTab extends StatefulWidget {
+/// Real-time Campus Engagement Analytics computed directly from MySQL records.
+class AdminAnalyticsTab extends StatelessWidget {
   const AdminAnalyticsTab({super.key, required this.controller});
 
   final UniScoutController controller;
 
   @override
-  State<AdminAnalyticsTab> createState() => _AdminAnalyticsTabState();
-}
-
-class _AdminAnalyticsTabState extends State<AdminAnalyticsTab> {
-  String _semester = 'Semester I 2026/2027';
-
-  @override
   Widget build(BuildContext context) {
-    final c = widget.controller;
+    final c = controller;
     final totalUsers = c.accounts.length;
+    final studentCount = c.participants.length;
     final verifiedClubs = c.organizations
         .where((o) => o['verification_status'] == 'A')
         .length;
     final approvedEvents =
         c.events.where((e) => e['event_status'] == 'A').length;
+    final pendingEvents =
+        c.events.where((e) => e['event_status'] == 'P').length;
     final activeRegs = c.registrations
         .where((r) => r['reg_status'] == 'R' || r['reg_status'] == 'A')
         .length;
     final attendedRegs =
         c.registrations.where((r) => r['reg_status'] == 'A').length;
     final attendanceRate = activeRegs > 0
-        ? ((attendedRegs > 0 ? attendedRegs : activeRegs) / activeRegs * 89.4)
-            .toStringAsFixed(1)
+        ? (attendedRegs / activeRegs * 100).toStringAsFixed(1)
         : '0.0';
     final totalEvents = c.events.isEmpty ? 1 : c.events.length;
 
+    // Aggregate participants by faculty dynamically
+    final facultyCounts = <String, int>{};
+    for (final p in c.participants) {
+      final fac = ((p['faculty'] as String?)?.trim() ?? '');
+      final label = fac.isEmpty ? 'Unspecified Faculty' : fac;
+      facultyCounts[label] = (facultyCounts[label] ?? 0) + 1;
+    }
+    final topFaculties = facultyCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
       children: [
         const Text(
-          'UniScout Admin',
+          'Campus Analytics',
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
         ),
         const Text(
-          'Faculty & Campus Overview',
+          'Live metrics from UniScout database',
           style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
-        ),
-        const SizedBox(height: 12),
-        LabeledDropdown<String>(
-          label: 'Academic Period',
-          value: _semester,
-          items: const [
-            DropdownMenuItem(
-              value: 'Semester I 2026/2027',
-              child: Text('Semester I 2026/2027'),
-            ),
-            DropdownMenuItem(
-              value: 'Semester II 2026/2027',
-              child: Text('Semester II 2026/2027'),
-            ),
-          ],
-          onChanged: (v) => setState(() => _semester = v ?? _semester),
         ),
         const SizedBox(height: 14),
         GridView.count(
@@ -970,30 +1216,30 @@ class _AdminAnalyticsTabState extends State<AdminAnalyticsTab> {
           childAspectRatio: 1.45,
           children: [
             _StatCard(
-              'Total Student Users',
+              'Total Users',
               '$totalUsers',
-              '+12% this month',
+              '$studentCount students registered',
               Icons.people_outline,
               UniScoutColors.primary,
             ),
             _StatCard(
-              'Verified Campus Clubs',
+              'Verified Clubs',
               '$verifiedClubs',
-              'Active organizations',
+              'of ${c.organizations.length} organizations',
               Icons.apartment_outlined,
               UniScoutColors.ink,
             ),
             _StatCard(
               'Approved Events',
               '$approvedEvents',
-              'Published campus-wide',
+              '$pendingEvents pending review',
               Icons.calendar_today_outlined,
               UniScoutColors.primary,
             ),
             _StatCard(
-              'Average Attendance Rate',
+              'Attendance Rate',
               '$attendanceRate%',
-              'Verified check-ins',
+              '$attendedRegs / $activeRegs checked in',
               Icons.trending_up,
               UniScoutColors.success,
             ),
@@ -1034,7 +1280,7 @@ class _AdminAnalyticsTabState extends State<AdminAnalyticsTab> {
                               style: const TextStyle(fontSize: 13),
                             ),
                             Text(
-                              '$pct%',
+                              '$count ($pct%)',
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
@@ -1059,7 +1305,7 @@ class _AdminAnalyticsTabState extends State<AdminAnalyticsTab> {
         ),
         const SizedBox(height: 16),
         const Text(
-          'Top Active Faculties',
+          'Participants by Faculty',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
@@ -1068,42 +1314,41 @@ class _AdminAnalyticsTabState extends State<AdminAnalyticsTab> {
             borderRadius: BorderRadius.circular(14),
             side: const BorderSide(color: UniScoutColors.border),
           ),
-          child: Column(
-            children: const [
-              ListTile(
-                leading: Text(
-                  '1.',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: UniScoutColors.primary,
-                  ),
+          child: topFaculties.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('No participant records available yet.'),
+                )
+              : Column(
+                  children: [
+                    for (int i = 0; i < topFaculties.length; i++) ...[
+                      if (i > 0) const Divider(height: 1),
+                      ListTile(
+                        leading: Text(
+                          '${i + 1}.',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: UniScoutColors.primary,
+                          ),
+                        ),
+                        title: Text(
+                          topFaculties[i].key,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                        trailing: Text(
+                          '${topFaculties[i].value} participant${topFaculties[i].value == 1 ? '' : 's'}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: UniScoutColors.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                title: Text(
-                  'Faculty of Informatics & Computing (FIK)',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-                subtitle: Text('840 participants'),
-              ),
-              Divider(height: 1),
-              ListTile(
-                leading: Text(
-                  '2.',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: UniScoutColors.primary,
-                  ),
-                ),
-                title: Text(
-                  'FBK',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-                trailing: Text(
-                  '620 participants',
-                  style: TextStyle(fontSize: 12, color: UniScoutColors.muted),
-                ),
-              ),
-            ],
-          ),
         ),
       ],
     );
@@ -1171,7 +1416,7 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-/// Profile tab for Administrator and Organizer bottom navigation bars (SDD p.51, p.80).
+/// Profile tab for Administrator and Organizer bottom navigation bars.
 class RoleProfileTab extends StatelessWidget {
   const RoleProfileTab({super.key, required this.controller});
 
@@ -1219,10 +1464,21 @@ class RoleProfileTab extends StatelessWidget {
                   (user['email'] as String?) ?? '',
                   style: const TextStyle(color: UniScoutColors.muted),
                 ),
+                if ((user['position'] as String?)?.isNotEmpty == true) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    user['position'] as String,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: UniScoutColors.muted,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 StatusBadge(
                   code: (user['account_status'] as String?) ?? 'A',
                   prefix: role.toUpperCase(),
+                  domain: StatusDomain.account,
                 ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(

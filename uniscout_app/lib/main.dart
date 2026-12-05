@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'screens/admin_screens.dart';
 import 'screens/auth_screen.dart';
 import 'screens/organizer_screens.dart';
@@ -10,11 +11,11 @@ void main() {
   runApp(const UniScoutApp());
 }
 
-/// Root UniScout Flutter Application following the SDD Design Layout.
+/// Root UniScout Flutter Application.
 class UniScoutApp extends StatefulWidget {
-  const UniScoutApp({super.key, this.skipNetworkOnInit = false});
+  const UniScoutApp({super.key, this.httpClient});
 
-  final bool skipNetworkOnInit;
+  final http.Client? httpClient;
 
   @override
   State<UniScoutApp> createState() => _UniScoutAppState();
@@ -26,10 +27,8 @@ class _UniScoutAppState extends State<UniScoutApp> {
   @override
   void initState() {
     super.initState();
-    _controller = UniScoutController(skipNetworkOnInit: widget.skipNetworkOnInit);
-    if (!widget.skipNetworkOnInit) {
-      _controller.refreshFromServer();
-    }
+    _controller = UniScoutController(httpClient: widget.httpClient);
+    _controller.checkServerHealth();
   }
 
   @override
@@ -74,7 +73,7 @@ class _MainShell extends StatefulWidget {
 
 class _MainShellState extends State<_MainShell> {
   int _tabIndex = 0;
-  String _lastRole = '';
+  String _lastAccountId = '';
 
   void _openNotifications(BuildContext context) {
     Navigator.of(context).push(
@@ -84,34 +83,83 @@ class _MainShellState extends State<_MainShell> {
     );
   }
 
+  Future<void> _confirmSignOut(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out of UniScout?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: UniScoutColors.danger,
+            ),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      widget.controller.signOut();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final role = c.currentRole;
-    if (role != _lastRole) {
-      _lastRole = role;
+    if (c.currentAccountId != _lastAccountId) {
+      _lastAccountId = c.currentAccountId;
       _tabIndex = 0;
     }
 
-    // Bottom navigation layout matching SDD p.51, p.66, p.73, p.77, p.80
     final tabs = switch (role) {
       'admin' => [
-          ('Approvals', Icons.fact_check_outlined, AdminApprovalsTab(controller: c)),
-          ('Analytics', Icons.bar_chart_outlined, AdminAnalyticsTab(controller: c)),
-          ('Management', Icons.apartment_outlined, AdminManagementTab(controller: c)),
+          (
+            'Approvals',
+            Icons.fact_check_outlined,
+            AdminApprovalsTab(controller: c),
+          ),
+          (
+            'Analytics',
+            Icons.bar_chart_outlined,
+            AdminAnalyticsTab(controller: c),
+          ),
+          (
+            'Management',
+            Icons.apartment_outlined,
+            AdminManagementTab(controller: c),
+          ),
           ('Profile', Icons.person_outline, RoleProfileTab(controller: c)),
         ],
       'organizer' => [
           ('Explore', Icons.explore_outlined, ExploreEventsTab(controller: c)),
-          ('Events', Icons.calendar_today_outlined, OrganizerEventsTab(controller: c)),
+          (
+            'Events',
+            Icons.calendar_today_outlined,
+            OrganizerEventsTab(controller: c),
+          ),
           ('Map', Icons.location_on_outlined, CampusMapTab(controller: c)),
           ('Profile', Icons.person_outline, RoleProfileTab(controller: c)),
         ],
       _ => [
           ('Explore', Icons.explore_outlined, ExploreEventsTab(controller: c)),
-          ('Events', Icons.calendar_today_outlined, TicketsAndBookmarksTab(controller: c)),
+          (
+            'Events',
+            Icons.calendar_today_outlined,
+            TicketsAndBookmarksTab(controller: c),
+          ),
           ('Map', Icons.location_on_outlined, CampusMapTab(controller: c)),
-          ('Profile', Icons.person_outline, ParticipantProfileTab(controller: c)),
+          (
+            'Profile',
+            Icons.person_outline,
+            ParticipantProfileTab(controller: c),
+          ),
         ],
     };
 
@@ -129,37 +177,18 @@ class _MainShellState extends State<_MainShell> {
               style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 19),
             ),
             const SizedBox(width: 8),
-            PopupMenuButton<String>(
-              tooltip: 'Switch Role',
-              onSelected: c.switchDemoRole,
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'participant', child: Text('Role: Participant')),
-                PopupMenuItem(value: 'organizer', child: Text('Role: Organizer')),
-                PopupMenuItem(value: 'admin', child: Text('Role: Administrator')),
-              ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: UniScoutColors.primarySoft,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      role.toUpperCase(),
-                      style: const TextStyle(
-                        color: UniScoutColors.primary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const Icon(
-                      Icons.arrow_drop_down,
-                      size: 16,
-                      color: UniScoutColors.primary,
-                    ),
-                  ],
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: UniScoutColors.primarySoft,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Text(
+                role.toUpperCase(),
+                style: const TextStyle(
+                  color: UniScoutColors.primary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
             ),
@@ -176,17 +205,7 @@ class _MainShellState extends State<_MainShell> {
             ),
           ),
           IconButton(
-            tooltip: 'MySQL Setup',
-            onPressed: () => showDbSettingsDialog(context, c),
-            icon: Icon(
-              c.isConnectedToMySql
-                  ? Icons.storage_rounded
-                  : Icons.settings_outlined,
-              color: c.isConnectedToMySql ? UniScoutColors.success : null,
-            ),
-          ),
-          IconButton(
-            tooltip: 'Sync with MySQL Workbench',
+            tooltip: 'Refresh Data',
             onPressed: c.isLoading ? null : c.refreshFromServer,
             icon: c.isLoading
                 ? const SizedBox(
@@ -194,19 +213,56 @@ class _MainShellState extends State<_MainShell> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.sync),
+                : const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'Server Settings',
+            onPressed: () => showDbSettingsDialog(context, c),
+            icon: Icon(
+              c.isConnected ? Icons.cloud_done_outlined : Icons.cloud_off,
+              color: c.isConnected
+                  ? UniScoutColors.success
+                  : UniScoutColors.danger,
+            ),
           ),
           IconButton(
             tooltip: 'Sign Out',
-            onPressed: c.signOut,
+            onPressed: () => _confirmSignOut(context),
             icon: const Icon(Icons.logout),
           ),
         ],
       ),
-      body: tabs[safeIdx].$3,
+      body: Column(
+        children: [
+          if (!c.isConnected && c.lastError != null)
+            MaterialBanner(
+              backgroundColor: UniScoutColors.danger.withValues(alpha: 0.08),
+              leading: const Icon(Icons.cloud_off, color: UniScoutColors.danger),
+              content: Text(
+                c.lastError!,
+                style: const TextStyle(fontSize: 12),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => showDbSettingsDialog(context, c),
+                  child: const Text('Settings'),
+                ),
+                TextButton(
+                  onPressed: c.refreshFromServer,
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          Expanded(child: tabs[safeIdx].$3),
+        ],
+      ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       floatingActionButton: FloatingActionButton(
-        tooltip: role == 'organizer' ? 'Create Campus Event' : 'Quick Action',
+        tooltip: switch (role) {
+          'organizer' => 'Create Campus Event',
+          'admin' => 'Manage Users & Organizations',
+          _ => 'Recommended For You',
+        },
         backgroundColor: UniScoutColors.primary,
         foregroundColor: Colors.white,
         shape: const CircleBorder(),
@@ -227,7 +283,13 @@ class _MainShellState extends State<_MainShell> {
             );
           }
         },
-        child: const Icon(Icons.add),
+        child: Icon(
+          switch (role) {
+            'organizer' => Icons.add,
+            'admin' => Icons.manage_accounts_outlined,
+            _ => Icons.auto_awesome,
+          },
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: safeIdx,
