@@ -10,13 +10,8 @@ class UniScoutController extends ChangeNotifier {
 
   final http.Client _client;
 
-  // Backend & MySQL connection settings (editable in Server Connection settings)
-  String apiUrl = _defaultApiUrl();
-  String dbHost = '127.0.0.1';
-  String dbPort = '3306';
-  String dbUser = 'root';
-  String dbPassword = '';
-  String dbName = 'uniscout_db';
+  // Backend API endpoint (override at build/run time with --dart-define=API_URL=...)
+  final String apiUrl = _defaultApiUrl();
 
   bool isConnected = false;
   bool isLoading = false;
@@ -39,19 +34,16 @@ class UniScoutController extends ChangeNotifier {
   List<Map<String, dynamic>> notifications = [];
 
   static String _defaultApiUrl() {
+    const configured = String.fromEnvironment('API_URL', defaultValue: '');
+    if (configured.isNotEmpty) return configured;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return 'http://10.0.2.2:8080/api.php';
     }
     return 'http://127.0.0.1:8080/api.php';
   }
 
-  Map<String, String> get _headers => {
+  Map<String, String> get _headers => const {
         'Content-Type': 'application/json',
-        'X-DB-Host': dbHost,
-        'X-DB-Port': dbPort,
-        'X-DB-User': dbUser,
-        'X-DB-Password': dbPassword,
-        'X-DB-Name': dbName,
       };
 
   @override
@@ -137,54 +129,6 @@ class UniScoutController extends ChangeNotifier {
     return false;
   }
 
-  /// Initializes the MySQL database schema and seed data on the server.
-  Future<String> initializeMySqlDatabase() async {
-    isLoading = true;
-    lastError = null;
-    notifyListeners();
-    try {
-      final res = await _client
-          .post(Uri.parse('$apiUrl?action=init_db'), headers: _headers)
-          .timeout(const Duration(seconds: 12));
-      final body = _decodeResponse(res);
-      if (res.statusCode == 200 && body['ok'] == true) {
-        isConnected = true;
-        lastError = null;
-        if (currentUser != null) {
-          _applyBootstrap(body);
-        }
-        isLoading = false;
-        notifyListeners();
-        return (body['message'] as String?) ?? 'Database initialized.';
-      }
-      isLoading = false;
-      notifyListeners();
-      throw Exception((body['message'] as String?) ?? 'Initialization failed.');
-    } catch (e) {
-      isLoading = false;
-      notifyListeners();
-      if (e is Exception) rethrow;
-      throw Exception(_friendlyNetworkError(e));
-    }
-  }
-
-  void updateDbConfig({
-    required String url,
-    required String host,
-    required String port,
-    required String user,
-    required String password,
-    required String database,
-  }) {
-    apiUrl = url.trim();
-    dbHost = host.trim();
-    dbPort = port.trim();
-    dbUser = user.trim();
-    dbPassword = password;
-    dbName = database.trim();
-    notifyListeners();
-  }
-
   String _friendlyNetworkError(Object e) {
     final raw = e.toString().replaceFirst('Exception: ', '');
     if (raw.contains('Connection refused') ||
@@ -192,7 +136,7 @@ class UniScoutController extends ChangeNotifier {
         raw.contains('ClientException') ||
         raw.contains('SocketException') ||
         raw.contains('TimeoutException')) {
-      return 'Cannot reach UniScout server at $apiUrl. Ensure ./start_backend.sh and MySQL are running, then check Server Settings.';
+      return 'Unable to reach the UniScout server ($apiUrl). Please make sure the backend service is running.';
     }
     return raw;
   }

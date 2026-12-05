@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-DB-Host, X-DB-Port, X-DB-User, X-DB-Password, X-DB-Name');
+header('Access-Control-Allow-Headers: Content-Type');
 header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -16,12 +16,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-// Default MySQL Workbench connection settings (overridden by app headers or env vars)
+// Default MySQL connection settings (configured server-side via .env or environment variables)
 const DEFAULT_DB_HOST = '127.0.0.1';
 const DEFAULT_DB_PORT = '3306';
 const DEFAULT_DB_USER = 'root';
 const DEFAULT_DB_PASS = '';
 const DEFAULT_DB_NAME = 'uniscout_db';
+
+function loadDotEnv(): void {
+    static $loaded = false;
+    if ($loaded) {
+        return;
+    }
+    $loaded = true;
+    $candidates = [dirname(__DIR__) . '/.env', __DIR__ . '/.env'];
+    foreach ($candidates as $path) {
+        if (!is_file($path) || !is_readable($path)) {
+            continue;
+        }
+        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) {
+            continue;
+        }
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
+                continue;
+            }
+            [$key, $val] = explode('=', $trimmed, 2);
+            $key = trim($key);
+            $val = trim($val);
+            if (
+                strlen($val) >= 2 &&
+                (($val[0] === '"' && $val[-1] === '"') || ($val[0] === "'" && $val[-1] === "'"))
+            ) {
+                $val = substr($val, 1, -1);
+            }
+            if ($key !== '' && getenv($key) === false) {
+                putenv("{$key}={$val}");
+                $_ENV[$key] = $val;
+            }
+        }
+        break;
+    }
+}
 
 function respond(array $payload, int $status = 200): void {
     http_response_code($status);
@@ -30,32 +68,45 @@ function respond(array $payload, int $status = 200): void {
 }
 
 function dbConfig(): array {
-    $host = $_SERVER['HTTP_X_DB_HOST'] ?? (getenv('DB_HOST') ?: DEFAULT_DB_HOST);
-    $port = $_SERVER['HTTP_X_DB_PORT'] ?? (getenv('DB_PORT') ?: DEFAULT_DB_PORT);
-    $user = $_SERVER['HTTP_X_DB_USER'] ?? (getenv('DB_USER') ?: DEFAULT_DB_USER);
-    $pass = $_SERVER['HTTP_X_DB_PASSWORD'] ?? (getenv('DB_PASS') !== false ? getenv('DB_PASS') : DEFAULT_DB_PASS);
-    $name = $_SERVER['HTTP_X_DB_NAME'] ?? (getenv('DB_NAME') ?: DEFAULT_DB_NAME);
+    loadDotEnv();
+    $host = getenv('DB_HOST');
+    $port = getenv('DB_PORT');
+    $user = getenv('DB_USER');
+    $pass = getenv('DB_PASS');
+    $name = getenv('DB_NAME');
     return [
-        'host' => trim((string)$host) ?: DEFAULT_DB_HOST,
-        'port' => trim((string)$port) ?: DEFAULT_DB_PORT,
-        'user' => trim((string)$user) ?: DEFAULT_DB_USER,
-        'pass' => (string)$pass,
-        'name' => trim((string)$name) ?: DEFAULT_DB_NAME,
+        'host' => ($host !== false && trim($host) !== '') ? trim($host) : DEFAULT_DB_HOST,
+        'port' => ($port !== false && trim($port) !== '') ? trim($port) : DEFAULT_DB_PORT,
+        'user' => ($user !== false && trim($user) !== '') ? trim($user) : DEFAULT_DB_USER,
+        'pass' => $pass !== false ? (string)$pass : DEFAULT_DB_PASS,
+        'name' => ($name !== false && trim($name) !== '') ? trim($name) : DEFAULT_DB_NAME,
     ];
 }
 
 function connectPdo(bool $withDatabase = true): PDO {
     $cfg = dbConfig();
-    $dsn = "mysql:host={$cfg['host']};port={$cfg['port']};charset=utf8mb4";
-    if ($withDatabase) {
-        $dsn .= ";dbname={$cfg['name']}";
-    }
-    return new PDO($dsn, $cfg['user'], $cfg['pass'], [
+    $options = [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
         PDO::ATTR_STRINGIFY_FETCHES => false,
-    ]);
+    ];
+    $dsn = "mysql:host={$cfg['host']};port={$cfg['port']};charset=utf8mb4";
+    if (!$withDatabase) {
+        return new PDO($dsn, $cfg['user'], $cfg['pass'], $options);
+    }
+    try {
+        return new PDO("{$dsn};dbname={$cfg['name']}", $cfg['user'], $cfg['pass'], $options);
+    } catch (PDOException $e) {
+        // Auto-initialize schema + seed data on first run if database doesn't exist yet (MySQL 1049)
+        if ((int)($e->errorInfo[1] ?? 0) === 1049 && $cfg['name'] === DEFAULT_DB_NAME) {
+            $serverPdo = new PDO($dsn, $cfg['user'], $cfg['pass'], $options);
+            runSqlFile($serverPdo, __DIR__ . '/uniscout_schema.sql');
+            runSqlFile($serverPdo, __DIR__ . '/uniscout_seed.sql');
+            return new PDO("{$dsn};dbname={$cfg['name']}", $cfg['user'], $cfg['pass'], $options);
+        }
+        throw $e;
+    }
 }
 
 function runSqlFile(PDO $pdo, string $filePath): int {

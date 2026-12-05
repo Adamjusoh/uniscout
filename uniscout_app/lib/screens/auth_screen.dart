@@ -149,40 +149,16 @@ class _AuthScreenState extends State<AuthScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      if (_view != _AuthView.signIn)
-                        IconButton(
-                          icon: const Icon(Icons.arrow_back),
-                          onPressed: () => _switchView(_AuthView.signIn),
-                        )
-                      else
-                        ActionChip(
-                          avatar: Icon(
-                            c.isConnected
-                                ? Icons.check_circle
-                                : Icons.cloud_off,
-                            size: 16,
-                            color: c.isConnected
-                                ? UniScoutColors.success
-                                : UniScoutColors.danger,
-                          ),
-                          label: Text(
-                            c.isConnected ? 'Server Online' : 'Server Offline',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          onPressed: c.isLoading ? null : c.checkServerHealth,
-                        ),
-                      TextButton.icon(
-                        onPressed: () => showDbSettingsDialog(context, c),
-                        icon: const Icon(Icons.settings_outlined, size: 18),
-                        label: const Text('Server Settings'),
+                  if (_view != _AuthView.signIn)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: IconButton(
+                        icon: const Icon(Icons.arrow_back),
+                        onPressed: () => _switchView(_AuthView.signIn),
                       ),
-                    ],
-                  ),
+                    ),
                   if (!c.isConnected && c.lastError != null) ...[
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
@@ -193,10 +169,9 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ),
                       child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Icon(
-                            Icons.error_outline,
+                            Icons.cloud_off,
                             size: 18,
                             color: UniScoutColors.danger,
                           ),
@@ -209,6 +184,10 @@ class _AuthScreenState extends State<AuthScreen> {
                                 color: UniScoutColors.danger,
                               ),
                             ),
+                          ),
+                          TextButton(
+                            onPressed: c.isLoading ? null : c.checkServerHealth,
+                            child: const Text('Retry'),
                           ),
                         ],
                       ),

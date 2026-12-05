@@ -216,16 +216,6 @@ class _MainShellState extends State<_MainShell> {
                 : const Icon(Icons.refresh),
           ),
           IconButton(
-            tooltip: 'Server Settings',
-            onPressed: () => showDbSettingsDialog(context, c),
-            icon: Icon(
-              c.isConnected ? Icons.cloud_done_outlined : Icons.cloud_off,
-              color: c.isConnected
-                  ? UniScoutColors.success
-                  : UniScoutColors.danger,
-            ),
-          ),
-          IconButton(
             tooltip: 'Sign Out',
             onPressed: () => _confirmSignOut(context),
             icon: const Icon(Icons.logout),
@@ -243,10 +233,6 @@ class _MainShellState extends State<_MainShell> {
                 style: const TextStyle(fontSize: 12),
               ),
               actions: [
-                TextButton(
-                  onPressed: () => showDbSettingsDialog(context, c),
-                  child: const Text('Settings'),
-                ),
                 TextButton(
                   onPressed: c.refreshFromServer,
                   child: const Text('Retry'),

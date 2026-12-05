@@ -173,9 +173,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Verify demo UI is completely removed
+    // Verify demo & manual server settings UI are completely removed
     expect(find.text('UniScout'), findsOneWidget);
-    expect(find.text('Server Online'), findsOneWidget);
+    expect(find.text('Server Settings'), findsNothing);
     expect(find.text('Demo Mode'), findsNothing);
     expect(find.text('Quick Demo Login'), findsNothing);
     expect(find.text('Participant (Adam)'), findsNothing);
